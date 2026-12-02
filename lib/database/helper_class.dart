@@ -130,8 +130,9 @@ class DatabaseHelper {
     final db = await database;
     return await db.query(
       'parking_records',
-      where: 'vehicle_number LIKE ? OR card_uid = ?',
-      whereArgs: ['%$query%', query.toUpperCase()],
+      // Only the full number, as on the server: a part listed every car with those digits
+      where: 'LOWER(TRIM(vehicle_number)) = ? OR receipt_id = ? OR card_uid = ?',
+      whereArgs: [query.trim().toLowerCase(), query.trim(), query.toUpperCase()],
       orderBy: '(checkout_time IS NULL) DESC, id DESC',
     );
   }
