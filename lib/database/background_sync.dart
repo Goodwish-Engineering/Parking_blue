@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:parking/auth/api_endpoints.dart';
 import 'package:parking/auth/auth_service.dart';
 import 'package:parking/database/helper_class.dart';
@@ -60,17 +62,23 @@ class SyncService {
         final records = await _dbHelper.getUnsyncedRecords();
         if (records.isEmpty) return;
 
-        final failedRows =
-            await SyncService.syncParkingData(_dbHelper.toCsv(records));
-        if (failedRows == null) return; // not delivered: all stay unsent
+        // A backlog goes up in pieces, so each upload stays short and one failure
+        // costs one piece, not the lot
+        for (final batch in batches(records, uploadBatchSize)) {
+          final failedRows =
+              await SyncService.syncParkingData(_dbHelper.toCsv(batch));
+          // Not delivered (no connection, timed out, refused): this piece and the
+          // rest stay unsent and go with the next sync
+          if (failedRows == null) return;
 
-        // Rows the server could not save stay unsent and are retried; the rest are done
-        final sent = [
-          for (var i = 0; i < records.length; i++)
-            if (!failedRows.contains(i + 1)) records[i],
-        ];
-        await _dbHelper.markRecordsAsSynced(sent);
-        debugPrint('Synced ${sent.length} of ${records.length} records');
+          // Rows the server could not save stay unsent and are retried; the rest are done
+          final sent = [
+            for (var i = 0; i < batch.length; i++)
+              if (!failedRows.contains(i + 1)) batch[i],
+          ];
+          await _dbHelper.markRecordsAsSynced(sent);
+          debugPrint('Synced ${sent.length} of ${batch.length} records');
+        }
       } catch (e) {
         debugPrint('Sync error: $e');
       }
@@ -156,9 +164,49 @@ class SyncService {
     }
   }
 
-  static Future<Set<int>?> syncParkingData(String csvContent) async {
-    final token = await SecureStorage.getAccessToken();
+  /// Most records one upload carries.
+  static const int uploadBatchSize = 100;
 
+  /// How long one upload may take, start to finish, before it is given up.
+  ///
+  /// Without a limit, an upload whose connection hung (weak Wi-Fi or internet, a server
+  /// restarting) waited forever while holding the sync lock, so no later sync ran until the
+  /// app was restarted and unsent records piled up. Giving up loses nothing: the records
+  /// stay unsent and the next sync sends them again, and the server adds an exit only once,
+  /// so a repeat of rows it did save is harmless. Under the server's own 120 s proxy limit.
+  static const Duration uploadTimeout = Duration(seconds: 60);
+
+  /// How long to wait for the server to accept the connection at all.
+  static const Duration connectTimeout = Duration(seconds: 10);
+
+  /// [records] cut into consecutive pieces of at most [size], in order.
+  static List<List<T>> batches<T>(List<T> records, int size) => [
+        for (var i = 0; i < records.length; i += size)
+          records.sublist(i, i + size < records.length ? i + size : records.length),
+      ];
+
+  static Future<Set<int>?> syncParkingData(String csvContent) async {
+    final String? token;
+    try {
+      token = await SecureStorage.getAccessToken();
+    } catch (e) {
+      debugPrint('Upload error: $e');
+      return null;
+    }
+    return uploadCsv(csvContent, token: token);
+  }
+
+  /// Sends one upload and returns the rows the server could not save (see [failedRows]),
+  /// or null when it was not delivered -- including when it took longer than [timeout].
+  static Future<Set<int>?> uploadCsv(
+    String csvContent, {
+    required String? token,
+    http.Client? client,
+    Duration timeout = uploadTimeout,
+  }) async {
+    // A client of its own, closed at the end: closing it is what drops a hung connection
+    final c = client ??
+        IOClient(HttpClient()..connectionTimeout = connectTimeout);
     try {
       final uri = Uri.parse(
         '${ApiEndpoints.baseUrl}sync/upload-parking-details/',
@@ -178,8 +226,11 @@ class SyncService {
 
       request.fields['meta'] = jsonEncode({'extra_info': 'some_value'});
 
-      final streamedResponse = await request.send();
-      final response = await http.Response.fromStream(streamedResponse);
+      // The limit covers sending, the server's work and reading its reply
+      final response = await c
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(timeout);
 
       debugPrint('Status: ${response.statusCode}');
       debugPrint('Body: ${response.body}');
@@ -188,6 +239,8 @@ class SyncService {
     } catch (e) {
       debugPrint('Upload error: $e');
       return null;
+    } finally {
+      c.close();
     }
   }
 }

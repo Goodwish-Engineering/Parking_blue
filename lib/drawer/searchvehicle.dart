@@ -191,6 +191,12 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     });
   }
 
+  /// A time from the server or this POS as the slips print it (local time); as given if unreadable.
+  String _shownTime(Object? value) {
+    final t = DateTime.tryParse(value?.toString() ?? '');
+    return t == null ? (value?.toString() ?? '') : SlipText.time(t);
+  }
+
   String formatDateTime(DateTime dt) {
     return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
@@ -574,12 +580,21 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
                                 ),
                                 const SizedBox(height: 8),
                                 Text(
-                                  "Check-in: ${vehicle['checkin_time'] ?? ''}",
+                                  "Check-in: ${_shownTime(vehicle['checkin_time'])}",
                                   style: TextStyle(
                                     fontSize: 12,
                                     color: Colors.grey.shade600,
                                   ),
                                 ),
+                                // When it left, so staff can see a car has already gone
+                                if (isCheckedOut && vehicle['checkout_time'] != null)
+                                  Text(
+                                    "Check-out: ${_shownTime(vehicle['checkout_time'])}",
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade600,
+                                    ),
+                                  ),
                                 if (vehicle['receipt_id'] != null)
                                   Text(
                                     "Receipt ID: ${vehicle['receipt_id']}",

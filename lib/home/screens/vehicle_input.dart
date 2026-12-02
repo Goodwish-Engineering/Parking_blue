@@ -212,14 +212,15 @@ class _VehicleDetailsScreenState extends State<VehicleDetailsScreen> {
     _vcontroller.clear();
 
     // 3. Online sync attempt
-    try {
-      await vehicleService.checkIn(
-        receiptId: rid,
-        vehicleNumber: vn,
-        vehicleType: vt,
-        checkinTime: checkInIso,
-      );
-    } catch (_) {}
+    // Sent in the background, as on the NB55: the slip is printed and the check-in is
+    // saved on this POS already, so a slow server must not hold the screen. If it
+    // fails, the every-minute sync sends it.
+    unawaited(vehicleService.checkIn(
+      receiptId: rid,
+      vehicleNumber: vn,
+      vehicleType: vt,
+      checkinTime: checkInIso,
+    ).catchError((_) => <String, dynamic>{}));
 
     if (!mounted) return;
     HapticFeedback.heavyImpact();
@@ -305,14 +306,15 @@ class _VehicleDetailsScreenState extends State<VehicleDetailsScreen> {
       });
 
       _vcontroller.clear();
-      try {
-        await vehicleService.checkIn(
-          receiptId: rid,
-          vehicleNumber: vn,
-          vehicleType: vt,
-          checkinTime: ct,
-        );
-      } catch (_) {}
+      // Sent in the background, as on the NB55: the slip is printed and the check-in is
+      // saved on this POS already, so a slow server must not hold the screen. If it
+      // fails, the every-minute sync sends it.
+      unawaited(vehicleService.checkIn(
+        receiptId: rid,
+        vehicleNumber: vn,
+        vehicleType: vt,
+        checkinTime: ct,
+      ).catchError((_) => <String, dynamic>{}));
 
       if (!mounted) return;
       Navigator.pop(context);

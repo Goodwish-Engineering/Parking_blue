@@ -165,7 +165,8 @@ class _LoginScreenState extends State<LoginScreen> {
           await SecureStorage.saveParkingRates(data['parking_rates']);
           if (!mounted) return;
 
-          await _prewarmImageCache(data['parking_rates'], context);
+          // Prewarm image cache non-blocking in background so offline/slow internet never delays login
+          _prewarmImageCache(data['parking_rates'], context).catchError((_) {});
         }
 
         if (!mounted) return;

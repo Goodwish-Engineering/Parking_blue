@@ -30,7 +30,8 @@ class _AppShellState extends State<AppShell> {
           setState(() => selectedIndex = 0);
           return false;
         }
-        return true;
+        // Block back button on Homepage so accidental taps never close the app
+        return false;
       },
       child: Scaffold(
         key: _scaffoldKey,
