@@ -1,9 +1,55 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:parking/auth/api_endpoints.dart';
 import 'package:parking/auth/auth_service.dart';
 
 class VehicleService {
+
+  /// How long each checkout attempt waits. A Wi-Fi blip usually lasts a second or two, so
+  /// when the first attempt gets no answer the POS sends the same checkout once more, on a
+  /// new connection, instead of giving up. The server recognises the repeat (same receipt,
+  /// exit time, amount and payment) and answers with the saved result and the same bill,
+  /// so a retry can never record a second exit or issue a second bill.
+  static const List<Duration> checkoutAttempts = [
+    Duration(seconds: 3),
+    Duration(seconds: 4),
+  ];
+
+  /// Opens the connection for each attempt; tests replace it.
+  static http.Client Function() clientFactory = http.Client.new;
+
+  static const Set<int> _gatewayErrors = {502, 503, 504};
+
+  /// POSTs [body], trying again when no answer comes or the server is restarting (a
+  /// gateway error). Returns the server's answer, or throws when every attempt failed,
+  /// which the screens treat as offline.
+  static Future<http.Response> postWithRetry(
+    Uri url, {
+    required Map<String, String> headers,
+    required String body,
+    List<Duration> attempts = checkoutAttempts,
+  }) async {
+    Object lastError = TimeoutException('No attempt was made');
+    for (final wait in attempts) {
+      final client = clientFactory();
+      try {
+        final response =
+            await client.post(url, headers: headers, body: body).timeout(wait);
+        if (!_gatewayErrors.contains(response.statusCode)) return response;
+        lastError = http.ClientException(
+          'Server not ready (HTTP ${response.statusCode})',
+          url,
+        );
+      } catch (e) {
+        lastError = e;
+      } finally {
+        // Closing also abandons an attempt that is still waiting
+        client.close();
+      }
+    }
+    throw lastError;
+  }
   // A slow connection must not leave the exit screen loading: after this the exit is
   // treated as offline, as on the NB55
   static const Duration _networkTimeout = Duration(seconds: 5);
@@ -79,16 +125,14 @@ class VehicleService {
     try {
       final token = await SecureStorage.getAccessToken();
 
-      final response = await http
-          .post(
-            url,
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": "Bearer $token",
-            },
-            body: body,
-          )
-          .timeout(_networkTimeout);
+      final response = await postWithRetry(
+        url,
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer $token",
+        },
+        body: body,
+      );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         return json.decode(response.body);
