@@ -73,6 +73,7 @@ class MainActivity : FlutterActivity(), NfcAdapter.ReaderCallback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NetworkProbe.askLocationOnce(this)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
 
         // Register scanner receiver
@@ -215,6 +216,7 @@ class MainActivity : FlutterActivity(), NfcAdapter.ReaderCallback {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        NetworkProbe.register(this, flutterEngine)
 
         // Printer channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->

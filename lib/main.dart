@@ -5,6 +5,7 @@ import 'package:parking/auth/api_endpoints.dart';
 import 'package:parking/auth/auth_service.dart';
 import 'package:parking/auth/loginpage.dart';
 import 'package:parking/database/background_sync.dart';
+import 'package:parking/services/network_recorder.dart';
 import 'package:parking/home/screens/root_app.dart';
 
 void main() async {
@@ -17,6 +18,7 @@ void main() async {
   }
   String? token = await storage.read(key: "access_token");
   SyncService().startAutoSync();
+  NetworkRecorder.instance.start();
   await CameraManager().initialize();
   runApp(MyApp(isLoggedIn: token != null));
 }

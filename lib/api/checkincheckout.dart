@@ -1,3 +1,4 @@
+import 'package:parking/services/network_recorder.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
@@ -90,6 +91,7 @@ class VehicleService {
         };
       }
     } catch (e) {
+      NetworkRecorder.instance.note('checkin_failed', detail: e.toString());
       return {'error': e.toString()};
     }
   }
@@ -144,6 +146,7 @@ class VehicleService {
         };
       }
     } catch (e) {
+      NetworkRecorder.instance.note('checkout_failed', detail: e.toString());
       return {'error': e.toString()};
     }
   }
