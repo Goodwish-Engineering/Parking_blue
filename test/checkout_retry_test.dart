@@ -67,4 +67,22 @@ void main() {
     answers = [503, 503];
     await expectLater(send(), throwsA(isA<http.ClientException>()));
   });
+
+  // Check-in is sent in the background after the slip prints, so it gets a third try
+  test('check-in gets three tries: two lost answers, then the third saves it', () async {
+    expect(VehicleService.checkinAttempts.length, 3);
+    answers = [0, 0, 201];
+    final response = await VehicleService.postWithRetry(
+      url,
+      headers: const {},
+      body: '{}',
+      attempts: const [
+        Duration(milliseconds: 100),
+        Duration(milliseconds: 100),
+        Duration(milliseconds: 100),
+      ],
+    );
+    expect(response.statusCode, 201);
+    expect(attempts, 3);
+  });
 }

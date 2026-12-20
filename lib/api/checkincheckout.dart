@@ -17,6 +17,17 @@ class VehicleService {
     Duration(seconds: 4),
   ];
 
+  /// How long each check-in attempt waits. The check-in is sent in the background after
+  /// the slip prints, so it can afford one more try than checkout: three tries cover a
+  /// Wi-Fi blip of up to about ten seconds. The server answers a repeated receipt with
+  /// "Check-in already saved", so a retry can never make a second record. If all three
+  /// fail, the every-minute sync still sends it.
+  static const List<Duration> checkinAttempts = [
+    Duration(seconds: 3),
+    Duration(seconds: 4),
+    Duration(seconds: 5),
+  ];
+
   /// Opens the connection for each attempt; tests replace it.
   static http.Client Function() clientFactory = http.Client.new;
 
@@ -51,10 +62,6 @@ class VehicleService {
     }
     throw lastError;
   }
-  // A slow connection must not leave the exit screen loading: after this the exit is
-  // treated as offline, as on the NB55
-  static const Duration _networkTimeout = Duration(seconds: 5);
-
   Future<Map<String, dynamic>> checkIn({
     required String receiptId,
     required String vehicleNumber,
@@ -71,16 +78,15 @@ class VehicleService {
 
     try {
       final token = await SecureStorage.getAccessToken();
-      final response = await http
-          .post(
-            url,
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": "Bearer $token",
-            },
-            body: body,
-          )
-          .timeout(_networkTimeout);
+      final response = await postWithRetry(
+        url,
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer $token",
+        },
+        body: body,
+        attempts: checkinAttempts,
+      );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         return json.decode(response.body);

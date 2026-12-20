@@ -1,5 +1,6 @@
 // ignore_for_file: avoid_print, unused_field
 import 'package:parking/services/fee_plan.dart';
+import 'package:parking/services/printer_ready.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -115,6 +116,25 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       await _searchVehicleOnline(query);
       if (mounted) setState(() => _isOffline = false);
     } catch (e) {
+      // A mall on its own PC: only the PC's answer counts. Records kept on this POS can
+      // be out of date (paid at another POS, or an old fee), so they are never shown.
+      // The cloud (24 Wheels) keeps the offline fallback while its internet is weak.
+      if (ApiEndpoints.isOnsitePc) {
+        if (mounted) {
+          setState(() => _isOffline = false);
+          ScaffoldMessenger.of(context).clearSnackBars();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(e is _NoMatch
+                  ? 'Not found.'
+                  : 'Cannot reach the mall PC. Scan the slip, or try again.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+        return;
+      }
       debugPrint('Online search failed, trying offline: $e');
       try {
         await _searchVehicleOffline(query);
@@ -162,7 +182,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
           }).toList();
         });
       } else {
-        throw Exception('No results');
+        throw const _NoMatch();
       }
     } else {
       throw Exception('Server error: ${response.statusCode}');
@@ -210,6 +230,8 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
   }) async {
     final fee = calculateParkingFee(item);
     if (fee == null) return;
+
+    if (!await PrinterReady.ensure(context)) return;
 
     setState(() => _isCheckingOut = true);
 
@@ -748,4 +770,9 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       ),
     );
   }
+}
+
+/// The server answered, and it has no such vehicle (as opposed to not answering).
+class _NoMatch implements Exception {
+  const _NoMatch();
 }
