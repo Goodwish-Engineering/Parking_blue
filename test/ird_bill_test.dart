@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:parking/auth/api_endpoints.dart';
 import 'package:parking/services/ird_bill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -68,6 +69,17 @@ void main() {
 
     await IrdBill.rememberFromLogin({'ird_billing_enabled': false});
     expect(await IrdBill.mustWaitForInternet(offline, 100), isFalse); // mall does not bill
+  });
+
+  test('on a mall PC no checkout finishes offline, free or paid, billing on or off', () async {
+    const offline = {'error': 'SocketException'};
+    ApiEndpoints.baseUrl = 'http://192.168.1.220:8000/api/';
+    addTearDown(() => ApiEndpoints.baseUrl = '');
+    await IrdBill.rememberFromLogin({'ird_billing_enabled': false});
+    expect(await IrdBill.mustWaitForInternet(offline, 100), isTrue);
+    expect(await IrdBill.mustWaitForInternet(offline, 0), isTrue);
+    expect(await IrdBill.mustWaitForInternet({'detail': 'Checkout successful'}, 100), isFalse);
+    expect(IrdBill.offlineBillMessage, contains('Not checked out'));
   });
 
   test('reprints and cancelled bills say so', () {

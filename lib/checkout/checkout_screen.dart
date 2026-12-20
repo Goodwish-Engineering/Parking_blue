@@ -438,6 +438,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         customerName: _companyBill ? _buyerNameController.text : '',
         customerAddress: _companyBill ? _buyerAddressController.text : '',
         customerPan: _companyBill ? _buyerPanController.text : '',
+        checkinTime: checkInTime.toIso8601String(),
       );
       print('Checkout response: $response');
 

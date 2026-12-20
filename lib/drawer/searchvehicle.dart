@@ -268,6 +268,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
         customerName: company?.customerName ?? '',
         customerAddress: company?.customerAddress ?? '',
         customerPan: company?.customerPan ?? '',
+        checkinTime: item['checkin_time']?.toString(),
       );
       if (response.containsKey('status_code')) {
         final body = (response['response_body'] ?? '').toString().toLowerCase();

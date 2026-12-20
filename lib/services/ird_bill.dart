@@ -23,22 +23,24 @@ class IrdBill {
 
   /// A POS on a mall PC reaches it over the mall's Wi-Fi (http://, on the mall network), not the
   /// internet: there, mobile data or a hotspot would only take it off the network the PC is on.
-  static bool get onMallPc => ApiEndpoints.baseUrl.startsWith('http://');
+  static bool get onMallPc => ApiEndpoints.isOnsitePc;
 
   static String get offlineBillMessage => onMallPc
-      ? 'Cannot reach the mall PC. The bill cannot be made. Check the Wi-Fi and that the PC is on, then press again.'
+      ? 'Cannot reach the mall PC. Not checked out. Check the Wi-Fi and that the PC is on, then press again.'
       : 'No internet. The bill cannot be made offline. Turn on hotspot or mobile data and press again.';
 
   /// Whether this exit has to wait for the internet. Only the server can make the IRD bill,
   /// and the tax office does not allow a provisional receipt in its place, so a paid exit at
   /// a billing mall is not finished offline: nothing is printed or saved, and pressing again
-  /// once connected makes the real bill. Free exits, and malls that do not bill, still
-  /// finish offline as before.
+  /// once connected makes the real bill. On a mall PC no checkout finishes offline at all,
+  /// free or paid, billing on or off: only the PC records exits and makes bills. Elsewhere,
+  /// free exits and malls that do not bill still finish offline as before.
   static Future<bool> mustWaitForInternet(
     Map<String, dynamic> checkoutResponse,
     double amount,
   ) async =>
-      isOffline(checkoutResponse) && amount > 0 && await isOn();
+      isOffline(checkoutResponse) &&
+      (onMallPc || (amount > 0 && await isOn()));
 
   /// The bill to print after a checkout, or null when there is none (billing
   /// off, nothing charged, offline or an older server). The print is recorded

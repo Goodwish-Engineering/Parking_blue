@@ -28,6 +28,11 @@ class VehicleService {
     Duration(seconds: 5),
   ];
 
+  /// Slips whose last checkout got no answer at all. The server may have saved it and the
+  /// answer was lost, so the next press for the same slip says so ('pressed_again'), and
+  /// the server hands back the saved checkout and its bill instead of "already checked out".
+  static final Set<String> _unanswered = {};
+
   /// Opens the connection for each attempt; tests replace it.
   static http.Client Function() clientFactory = http.Client.new;
 
@@ -116,8 +121,12 @@ class VehicleService {
     String customerName = '',
     String customerAddress = '',
     String customerPan = '',
+    // From the slip's QR. If the check-in is still waiting on a POS (saved offline), the
+    // server saves it from these details just before the checkout.
+    String? checkinTime,
   }) async {
     final url = Uri.parse('${ApiEndpoints.baseUrl}parkinginfo/checkout/');
+    final pressedAgain = _unanswered.contains(receiptId);
     final body = json.encode({
       'receipt_id': receiptId,
       'vehicle_number': vehicleNumber,
@@ -128,6 +137,8 @@ class VehicleService {
       if (customerName.trim().isNotEmpty) 'customer_name': customerName.trim(),
       if (customerAddress.trim().isNotEmpty) 'customer_address': customerAddress.trim(),
       if (customerPan.trim().isNotEmpty) 'customer_pan': customerPan.trim(),
+      if (checkinTime != null && checkinTime.isNotEmpty) 'checkin_time': checkinTime,
+      if (pressedAgain) 'pressed_again': true,
     });
 
     try {
@@ -141,6 +152,7 @@ class VehicleService {
         },
         body: body,
       );
+      _unanswered.remove(receiptId);
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         return json.decode(response.body);
@@ -152,6 +164,7 @@ class VehicleService {
         };
       }
     } catch (e) {
+      _unanswered.add(receiptId);
       NetworkRecorder.instance.note('checkout_failed', detail: e.toString());
       return {'error': e.toString()};
     }
