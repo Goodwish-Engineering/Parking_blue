@@ -6,10 +6,12 @@ import 'package:parking/auth/auth_service.dart';
 import 'package:parking/auth/loginpage.dart';
 import 'package:parking/database/background_sync.dart';
 import 'package:parking/services/network_recorder.dart';
+import 'package:parking/services/scanner_input.dart';
 import 'package:parking/home/screens/root_app.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ScannerInput.start();
   const storage = FlutterSecureStorage();
 
   final savedBaseUrl = await SecureStorage.getBaseUrl();

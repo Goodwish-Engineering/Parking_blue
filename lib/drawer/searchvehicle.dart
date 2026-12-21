@@ -32,6 +32,9 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
   final TextEditingController _vehicleNumberController =
       TextEditingController();
   List<dynamic> _searchResults = [];
+  // Exit time fixed when the results appear, as on the NB55, so the "Fee Due" shown is
+  // exactly what is charged and printed.
+  DateTime _quotedAt = DateTime.now();
   bool _isLoading = false;
   bool _isOffline = false;
   bool _isCheckingOut = false;
@@ -96,7 +99,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       );
       return vehicleRate
           .plan(freeTime: freeTime)
-          .fee(FeePlan.stayMinutes(checkInTime, DateTime.now()));
+          .fee(FeePlan.stayMinutes(checkInTime, _quotedAt));
     } catch (_) {
       return null;
     }
@@ -174,6 +177,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       final data = json.decode(response.body);
       if (data is List && data.isNotEmpty) {
         setState(() {
+          _quotedAt = DateTime.now();
           _searchResults = data.map((v) {
             final m = Map<String, dynamic>.from(v);
             m['checkout_status'] =
@@ -195,6 +199,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       throw Exception('No local records found');
     }
     setState(() {
+      _quotedAt = DateTime.now();
       _searchResults = localResults.map((record) {
         return {
           'receipt_id': record['receipt_id'],
@@ -228,6 +233,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     // The company's details when one asked for a VAT bill
     CompanyBill? company,
   }) async {
+    final now = _quotedAt; // the fee and the exit time the operator saw
     final fee = calculateParkingFee(item);
     if (fee == null) return;
 
@@ -242,7 +248,6 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       final heading4 = parkingSlipDetails['heading4'] ?? '';
       final fullName = parkingSlipDetails['full_name'] ?? 'Operator';
       final opId = parkingSlipDetails['id'] ?? '';
-      final now = DateTime.now();
       final ctt = formatDateTime(now);
 
       final rId = item['receipt_id']?.toString() ?? '';

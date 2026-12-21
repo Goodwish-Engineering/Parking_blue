@@ -1,6 +1,7 @@
 // ignore_for_file: avoid_print
 import 'package:parking/services/fee_plan.dart';
 import 'package:parking/services/printer_ready.dart';
+import 'package:parking/services/scanner_input.dart';
 import 'dart:async';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -32,7 +33,6 @@ class CheckoutScreen extends StatefulWidget {
 class _CheckoutScreenState extends State<CheckoutScreen>
     with WidgetsBindingObserver {
   static const printerChannel = MethodChannel('com.example.test/printer');
-  static const scannerChannel = MethodChannel('com.example.test/scanner');
 
   // State variables
   Map<String, dynamic>? ticketData;
@@ -73,6 +73,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
 
   @override
   void dispose() {
+    ScannerInput.stop(_onScan);
     _buyerNameController.dispose();
     _buyerAddressController.dispose();
     _buyerPanController.dispose();
@@ -123,17 +124,12 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   }
 
   void _setupScannerListener() {
-    scannerChannel.setMethodCallHandler((call) async {
-      if (call.method == "onScanData") {
-        final scanData = call.arguments as String;
-        if (scanData.isNotEmpty) {
-          _processScanData(scanData);
-        }
-      }
-      return null;
-    });
+    ScannerInput.listen(_onScan);
+    ScannerInput.channel.invokeMethod('startScanner');
+  }
 
-    scannerChannel.invokeMethod('startScanner');
+  void _onScan(String scanData) {
+    if (mounted) _processScanData(scanData);
   }
 
   void _setupNfcListener() {
@@ -213,6 +209,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
           isAlreadyOut = true;
         }
 
+        // The exit time is fixed when the card or slip is read, as on the NB55, so the fee
+        // shown, the amount charged and the time on the slip all belong together.
+        parsedData['checkOutTime'] = DateTime.now();
         setState(() {
           ticketData = parsedData;
           parkingFee = calculateParkingFee(parsedData!)?.toDouble();
@@ -265,6 +264,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         isAlreadyOut = true;
       }
 
+      parsedData['checkOutTime'] = DateTime.now(); // as in _processCardScan
       setState(() {
         ticketData = parsedData;
         parkingFee = calculateParkingFee(parsedData)?.toDouble();
@@ -306,6 +306,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   double? calculateParkingFee(Map<String, dynamic> data) {
     try {
       final checkInTime = data['checkInTime'] as DateTime;
+      final checkOutTime = data['checkOutTime'] as DateTime;
       final vehicleType = (data['vehicleType'] as String).toLowerCase();
       final vehicleRate = widget.vehicleRates.firstWhere(
         (v) => v.vehicleType.toLowerCase() == vehicleType,
@@ -313,7 +314,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       );
       return vehicleRate
           .plan(freeTime: freeTime)
-          .fee(FeePlan.stayMinutes(checkInTime, DateTime.now()));
+          .fee(FeePlan.stayMinutes(checkInTime, checkOutTime));
     } catch (e) {
       print('Error calculating parking fee: $e');
       return null;
@@ -415,7 +416,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
 
     try {
       final id = widget.parkingSlipDetails['id'] ?? '';
-      final checkoutTime = DateTime.now();
+      final checkoutTime = ticketData!['checkOutTime'] as DateTime;
       final receiptId = ticketData!['receiptID'];
       final vehicleNumber = ticketData!['vehicleNumber'];
       final vehicleType = ticketData!['vehicleType'];
@@ -828,7 +829,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
 
   Widget _buildTicketDetails() {
     final checkInTime = ticketData!['checkInTime'] as DateTime;
-    final now = DateTime.now();
+    final checkOutTime = ticketData!['checkOutTime'] as DateTime;
 
     return SingleChildScrollView(
       padding: EdgeInsets.all(16),
@@ -853,7 +854,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
               ),
               _buildDetailRow(
                 'Duration:',
-                SlipText.duration(checkInTime, now),
+                SlipText.duration(checkInTime, checkOutTime),
               ),
               Divider(),
               Text(
