@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:parking/api/checkincheckout.dart';
 import 'package:parking/auth/api_endpoints.dart';
 import 'package:parking/auth/auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -57,6 +58,31 @@ class IrdBill {
 
     final checkoutBill = Map<String, dynamic>.from(bill);
     return await _recordPrint(checkoutBill['bill_id']) ?? checkoutBill;
+  }
+
+  /// The bill of a checked-out ticket, to print again; null when it has none (billing off,
+  /// or a free exit). The print is recorded on the server first, so the paper says "Copy of
+  /// Original (n)". Throws when the server cannot be reached: an unrecorded copy is never
+  /// printed, because it would look like a second original.
+  static Future<Map<String, dynamic>?> forReprint(String receiptId) async {
+    final token = await SecureStorage.getAccessToken();
+    final client = VehicleService.clientFactory();
+    try {
+      final found = await client.get(
+        Uri.parse('${ApiEndpoints.baseUrl}billing/bills/by-receipt/$receiptId/'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 6));
+      if (found.statusCode == 404) return null;
+      if (found.statusCode != 200) throw http.ClientException('HTTP ${found.statusCode}');
+      final printed = await client.post(
+        Uri.parse('${ApiEndpoints.baseUrl}billing/bills/${json.decode(found.body)['bill_id']}/print/'),
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 6));
+      if (printed.statusCode != 200) throw http.ClientException('HTTP ${printed.statusCode}');
+      return Map<String, dynamic>.from(json.decode(printed.body));
+    } finally {
+      client.close();
+    }
   }
 
   /// A network error (no HTTP status) means the checkout was saved offline.

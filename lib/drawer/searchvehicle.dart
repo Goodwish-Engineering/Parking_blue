@@ -1,6 +1,5 @@
 // ignore_for_file: avoid_print, unused_field
 import 'package:parking/services/fee_plan.dart';
-import 'package:parking/services/printer_ready.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +12,7 @@ import 'package:parking/database/helper_class.dart';
 import 'package:parking/home/models/vehicleratemodel.dart';
 import 'package:parking/services/ird_bill.dart';
 import 'package:parking/services/ird_bill_printer.dart';
+import 'package:parking/services/slip_reprint.dart';
 import 'package:parking/services/slip_text.dart';
 
 class SearchLostVehicleScreen extends StatefulWidget {
@@ -237,8 +237,6 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     final fee = calculateParkingFee(item);
     if (fee == null) return;
 
-    if (!await PrinterReady.ensure(context)) return;
-
     setState(() => _isCheckingOut = true);
 
     try {
@@ -403,6 +401,33 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     } finally {
       if (mounted) setState(() => _isCheckingOut = false);
     }
+  }
+
+  /// Prints the slip or bill of this vehicle again; records no new entry or exit.
+  Future<void> _reprint(Map<String, dynamic> item) async {
+    setState(() => _isCheckingOut = true); // the printer is busy: hold the other buttons too
+    String? problem;
+    try {
+      if (item['checkout_status'] == true) {
+        await SlipReprint.exit(item, parkingSlipDetails);
+      } else {
+        await SlipReprint.entry(item, parkingSlipDetails);
+      }
+    } catch (e) {
+      debugPrint('Reprint failed: $e');
+      problem = 'Not printed. Check the connection and the printer, then try again.';
+    }
+    if (!mounted) return;
+    setState(() => _isCheckingOut = false);
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(problem ?? 'Copy printed.'),
+        backgroundColor: problem == null ? Colors.green : Colors.red,
+        duration: Duration(seconds: problem == null ? 2 : 5),
+      ),
+    );
   }
 
   List<dynamic> get _filteredResults {
@@ -719,28 +744,40 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
                                       ),
                                   ],
                                 ),
-                                if (!isCheckedOut && fee != null)
-                                  Align(
-                                    alignment: Alignment.centerRight,
-                                    child: TextButton.icon(
-                                      icon: const Icon(Icons.receipt_long, size: 16),
+                                Wrap(
+                                  alignment: WrapAlignment.end,
+                                  children: [
+                                    TextButton.icon(
+                                      icon: const Icon(Icons.print, size: 16),
                                       label: const Text(
-                                        'Company bill (VAT invoice)',
+                                        'Reprint',
                                         style: TextStyle(fontSize: 12),
                                       ),
                                       onPressed: _isCheckingOut
                                           ? null
-                                          : () async {
-                                              final paid = await askCompanyBill(context, _companyBill);
-                                              if (paid == null) return;
-                                              await handleCheckoutAndPrint(
-                                                item: vehicle,
-                                                paymentMethod: paid,
-                                                company: _companyBill,
-                                              );
-                                            },
+                                          : () => _reprint(Map<String, dynamic>.from(vehicle)),
                                     ),
-                                  ),
+                                    if (!isCheckedOut && fee != null)
+                                      TextButton.icon(
+                                        icon: const Icon(Icons.receipt_long, size: 16),
+                                        label: const Text(
+                                          'Company bill (VAT invoice)',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                        onPressed: _isCheckingOut
+                                            ? null
+                                            : () async {
+                                                final paid = await askCompanyBill(context, _companyBill);
+                                                if (paid == null) return;
+                                                await handleCheckoutAndPrint(
+                                                  item: vehicle,
+                                                  paymentMethod: paid,
+                                                  company: _companyBill,
+                                                );
+                                              },
+                                      ),
+                                  ],
+                                ),
                               ],
                             ),
                           ),

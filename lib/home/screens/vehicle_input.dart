@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:parking/services/printer_ready.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:parking/api/checkincheckout.dart';
@@ -250,8 +249,6 @@ class _VehicleDetailsScreenState extends State<VehicleDetailsScreen> {
       );
       return;
     }
-
-    if (!await PrinterReady.ensure(context)) return;
 
     setState(() => _isProcessingCheckIn = true);
 

@@ -1,6 +1,5 @@
 // ignore_for_file: avoid_print
 import 'package:parking/services/fee_plan.dart';
-import 'package:parking/services/printer_ready.dart';
 import 'package:parking/services/scanner_input.dart';
 import 'dart:async';
 import 'package:camera/camera.dart';
@@ -409,8 +408,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   Future<void> handleCheckoutAndPrint({required String paymentMethod}) async {
     if (ticketData == null || parkingFee == null) return;
     if (_alreadyCheckedOut) return;
-
-    if (!await PrinterReady.ensure(context)) return;
 
     setState(() => isLoading = true);
 
