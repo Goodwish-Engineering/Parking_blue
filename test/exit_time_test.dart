@@ -50,15 +50,14 @@ void main() {
       if (c.method != 'query') return null;
       final sql = '${(c.arguments as Map)['sql']}';
       if (sql.contains('user_version')) return {'columns': ['user_version'], 'rows': [[3]]};
-      if (sql.contains('LOWER(TRIM')) {
-        return {
-          'columns': ['receipt_id', 'vehicle_number', 'vehicle_type', 'checkin_time', 'checkout_time'],
-          'rows': [['R1', '4526', 'Bike', checkIn.toIso8601String(), null]],
-        };
-      }
       return {'columns': <String>[], 'rows': <List<Object?>>[]};
     });
     VehicleService.clientFactory = () => MockClient((r) async {
+          if (r.method == 'GET') {
+            // Search: the server knows the car
+            return http.Response(json.encode([{'receipt_id': 'R1', 'vehicle_number': '4526',
+              'vehicle_type': 'Bike', 'checkin_time': checkIn.toIso8601String(), 'checkout_time': null}]), 200);
+          }
           sent.add(json.decode(r.body));
           return http.Response('{"detail":"no"}', 400);
         });
@@ -120,6 +119,7 @@ void main() {
     await t.enterText(find.byType(TextField).first, '4526');
     await t.tap(find.text('Search'));
     await untilFeeShown(t);
+    expect(find.text('Reprint'), findsNothing); // an entry slip is never reprinted
     await untilNextStep(t);
     await t.tap(find.text('CASH'));
     for (var i = 0; i < 40 && sent.isEmpty; i++) {

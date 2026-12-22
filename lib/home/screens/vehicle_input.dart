@@ -215,12 +215,15 @@ class _VehicleDetailsScreenState extends State<VehicleDetailsScreen> {
     // Sent in the background, as on the NB55: the slip is printed and the check-in is
     // saved on this POS already, so a slow server must not hold the screen. If it
     // fails, the every-minute sync sends it.
+    final sentReceiptId = rid;
     unawaited(vehicleService.checkIn(
       receiptId: rid,
       vehicleNumber: vn,
       vehicleType: vt,
       checkinTime: checkInIso,
-    ).catchError((_) => <String, dynamic>{}));
+    )
+        .then((answer) => _dbHelper.forgetIfServerHasIt(answer, sentReceiptId))
+        .catchError((_) {}));
 
     if (!mounted) return;
     HapticFeedback.heavyImpact();
@@ -309,12 +312,15 @@ class _VehicleDetailsScreenState extends State<VehicleDetailsScreen> {
       // Sent in the background, as on the NB55: the slip is printed and the check-in is
       // saved on this POS already, so a slow server must not hold the screen. If it
       // fails, the every-minute sync sends it.
+      final sentReceiptId = rid;
       unawaited(vehicleService.checkIn(
         receiptId: rid,
         vehicleNumber: vn,
         vehicleType: vt,
         checkinTime: ct,
-      ).catchError((_) => <String, dynamic>{}));
+      )
+          .then((answer) => _dbHelper.forgetIfServerHasIt(answer, sentReceiptId))
+          .catchError((_) {}));
 
       if (!mounted) return;
       Navigator.pop(context);

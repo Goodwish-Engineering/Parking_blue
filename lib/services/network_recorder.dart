@@ -67,7 +67,7 @@ class NetworkRecorder {
     _device = null;
   }
 
-  /// Something the app itself saw fail, e.g. a checkout that had to be saved offline.
+  /// Something the app itself saw fail, e.g. a checkout the server did not answer.
   Future<void> note(String kind, {String detail = ''}) async {
     try {
       final snap = await _snapshot();

@@ -36,7 +36,6 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
   // exactly what is charged and printed.
   DateTime _quotedAt = DateTime.now();
   bool _isLoading = false;
-  bool _isOffline = false;
   bool _isCheckingOut = false;
   final CompanyBill _companyBill = CompanyBill();
   String _selectedFilter = 'ALL'; // ALL | PARKED | CHECKED_OUT
@@ -105,6 +104,11 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     }
   }
 
+  /// Shown when the server did not answer a search.
+  static String get noAnswerMessage => ApiEndpoints.isOnsitePc
+      ? 'Cannot reach the mall PC. Check the Wi-Fi, then press Search again.'
+      : 'No answer from the server. Check the internet (hotspot or mobile data), then press Search again.';
+
   Future<void> _searchVehicle() async {
     FocusScope.of(context).unfocus();
     final query = _vehicleNumberController.text.trim();
@@ -117,42 +121,19 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
 
     try {
       await _searchVehicleOnline(query);
-      if (mounted) setState(() => _isOffline = false);
     } catch (e) {
-      // A mall on its own PC: only the PC's answer counts. Records kept on this POS can
-      // be out of date (paid at another POS, or an old fee), so they are never shown.
-      // The cloud (24 Wheels) keeps the offline fallback while its internet is weak.
-      if (ApiEndpoints.isOnsitePc) {
-        if (mounted) {
-          setState(() => _isOffline = false);
-          ScaffoldMessenger.of(context).clearSnackBars();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              behavior: SnackBarBehavior.floating,
-              content: Text(e is _NoMatch
-                  ? 'Not found.'
-                  : 'Cannot reach the mall PC. Scan the slip, or try again.'),
-              backgroundColor: Colors.orange,
-            ),
-          );
-        }
-        return;
-      }
-      debugPrint('Online search failed, trying offline: $e');
-      try {
-        await _searchVehicleOffline(query);
-        if (mounted) setState(() => _isOffline = true);
-      } catch (offlineErr) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).clearSnackBars();
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              behavior: SnackBarBehavior.floating,
-              content: Text('No matching records found online or locally.'),
-              backgroundColor: Colors.orange,
-            ),
-          );
-        }
+      // Only the server's answer counts, on a mall PC and on the cloud alike. Records kept
+      // on this POS can be out of date (paid at another POS, or an old fee), so they are
+      // never shown.
+      if (mounted) {
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(e is _NoMatch ? 'Not found. Check the vehicle number.' : noAnswerMessage),
+            backgroundColor: Colors.orange,
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -161,17 +142,30 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
 
   Future<void> _searchVehicleOnline(String query) async {
     final token = await SecureStorage.getAccessToken();
-    final response = await http
-        .get(
+    // Asked twice, on a new connection each time: a Wi-Fi drop usually lasts a second or two
+    http.Response? answer;
+    for (final wait in VehicleService.checkoutAttempts) {
+      final client = VehicleService.clientFactory();
+      try {
+        answer = await client.get(
           Uri.parse(
-            '${ApiEndpoints.baseUrl}parkinginfo/parking-details/search-vehicle/?query=$query',
-          ),
+            '${ApiEndpoints.baseUrl}parkinginfo/parking-details/search-vehicle/',
+          ).replace(queryParameters: {'query': query}),
           headers: {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $token',
           },
-        )
-        .timeout(const Duration(seconds: 8));
+        ).timeout(wait);
+        break;
+      } catch (e) {
+        debugPrint('Search got no answer: $e');
+      } finally {
+        client.close();
+      }
+    }
+    final response = answer;
+    if (response == null) throw Exception('No answer from the server');
+    if (response.statusCode == 404) throw const _NoMatch();
 
     if (response.statusCode == 200 || response.statusCode == 201) {
       final data = json.decode(response.body);
@@ -191,29 +185,6 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     } else {
       throw Exception('Server error: ${response.statusCode}');
     }
-  }
-
-  Future<void> _searchVehicleOffline(String query) async {
-    final localResults = await _dbHelper.searchVehicleLocally(query);
-    if (localResults.isEmpty) {
-      throw Exception('No local records found');
-    }
-    setState(() {
-      _quotedAt = DateTime.now();
-      _searchResults = localResults.map((record) {
-        return {
-          'receipt_id': record['receipt_id'],
-          'vehicle_number': record['vehicle_number'],
-          'vehicle_type': record['vehicle_type'],
-          'checkin_time': record['checkin_time'],
-          'checkout_time': record['checkout_time'],
-          'checkout_status': record['checkout_time'] != null,
-          'checkedin_by': record['checkedin_by'],
-          'amount': record['amount'],
-          'payment_method': record['payment_method'],
-        };
-      }).toList();
-    });
   }
 
   /// A time from the server or this POS as the slips print it (local time); as given if unreadable.
@@ -238,6 +209,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     if (fee == null) return;
 
     setState(() => _isCheckingOut = true);
+    var printed = false;
 
     try {
       final heading1 = parkingSlipDetails['heading1'] ?? '';
@@ -245,8 +217,6 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       final heading3 = parkingSlipDetails['heading3'] ?? '';
       final heading4 = parkingSlipDetails['heading4'] ?? '';
       final fullName = parkingSlipDetails['full_name'] ?? 'Operator';
-      final opId = parkingSlipDetails['id'] ?? '';
-      final ctt = formatDateTime(now);
 
       final rId = item['receipt_id']?.toString() ?? '';
       final vNo = item['vehicle_number']?.toString() ?? '';
@@ -254,13 +224,10 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       final cIn =
           DateTime.tryParse(item['checkin_time']?.toString() ?? '') ?? now;
 
-      final diff = now.difference(cIn);
-      final duration = '${diff.inHours}h ${diff.inMinutes.remainder(60)}m';
-
       // 1. Check out on the server first (same as the card screen): it rejects
       //    receipts that are already checked out, so no duplicate is printed,
-      //    and it returns the IRD bill. Offline, a paid exit at a billing mall
-      //    waits for the internet; anything else completes locally.
+      //    and it returns the IRD bill. With no answer nothing is printed or
+      //    saved: the exit waits for the server.
       final response = await vehicleService.checkOut(
         receiptId: rId,
         vehicleNumber: vNo,
@@ -353,22 +320,13 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
           await _channel.invokeMethod('printText', {'text': SlipText.total(fee)});
           await _channel.invokeMethod('printerPerformPrint', {'feedLines': 80});
         }
+        printed = true;
       } catch (printErr) {
         debugPrint("Printing failed: $printErr");
       }
 
-      // 3. Save in local database
-      await _dbHelper.updateCheckOutRecord({
-        'receipt_id': rId,
-        'vehicle_number': vNo,
-        'vehicle_type': vType,
-        'checkin_time': formatDateTime(cIn),
-        'checkout_time': ctt,
-        'amount': fee,
-        'duration': duration,
-        'checkedout_by': opId,
-        'payment_method': paymentMethod,
-      });
+      // 3. This POS forgets the car: its exit is on the server
+      await _dbHelper.forgetVehicle(rId.toString());
 
 
       if (!mounted) return;
@@ -378,16 +336,33 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          backgroundColor: Colors.green,
+          backgroundColor: printed ? Colors.green : Colors.orange,
           content: Text(
-            '✅ Checkout Successful: $vNo | ${paymentMethod == 'QR' ? 'QR' : 'Cash'} Rs. ${fee.toStringAsFixed(0)}',
+            !printed
+                ? 'Checked out, but the paper did not print. Press Reprint.'
+                : '✅ Checkout Successful: $vNo | ${paymentMethod == 'QR' ? 'QR' : 'Cash'} Rs. ${fee.toStringAsFixed(0)}',
           ),
-          duration: const Duration(seconds: 2),
+          duration: Duration(seconds: printed ? 2 : 6),
         ),
       );
 
-      // Refresh search list
-      _searchVehicle();
+      // Shown as checked out from what this POS just did, not by asking the server again: a
+      // Wi-Fi drop at this moment took the vehicle, and its Reprint button, off the screen
+      setState(() {
+        _searchResults = [
+          for (final v in _searchResults)
+            if (v['receipt_id']?.toString() == rId)
+              {
+                ...Map<String, dynamic>.from(v),
+                'checkout_status': true,
+                'checkout_time': now.toIso8601String(),
+                'amount': fee,
+                'payment_method': paymentMethod,
+              }
+            else
+              v,
+        ];
+      });
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -403,16 +378,12 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     }
   }
 
-  /// Prints the slip or bill of this vehicle again; records no new entry or exit.
+  /// Prints the bill or exit slip of a vehicle that has left again; records no new exit.
   Future<void> _reprint(Map<String, dynamic> item) async {
     setState(() => _isCheckingOut = true); // the printer is busy: hold the other buttons too
     String? problem;
     try {
-      if (item['checkout_status'] == true) {
-        await SlipReprint.exit(item, parkingSlipDetails);
-      } else {
-        await SlipReprint.entry(item, parkingSlipDetails);
-      }
+      await SlipReprint.exit(item, parkingSlipDetails);
     } catch (e) {
       debugPrint('Reprint failed: $e');
       problem = 'Not printed. Check the connection and the printer, then try again.';
@@ -469,6 +440,9 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
                       Expanded(
                         child: TextField(
                           controller: _vehicleNumberController,
+                          // Number keyboard, as on the NB55 and the check-in screen
+                          keyboardType: TextInputType.number,
+                          textInputAction: TextInputAction.search,
                           decoration: InputDecoration(
                             hintText: "Enter vehicle number (e.g. 1234)",
                             prefixIcon: const Icon(Icons.search, color: Colors.black54),
@@ -533,16 +507,6 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
                           "EXITED (${_searchResults.where((v) => v['checkout_status'] == true).length})",
                           'CHECKED_OUT',
                         ),
-                        const Spacer(),
-                        if (_isOffline)
-                          const Text(
-                            "📴 Local Results",
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.orange,
-                            ),
-                          ),
                       ],
                     ),
                   ],
@@ -662,8 +626,8 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
                                   children: [
                                     Text(
                                       isCheckedOut
-                                          ? "Amount: Rs. ${vehicle['amount'] ?? '0'}"
-                                          : "Fee Due: Rs. ${fee?.toStringAsFixed(0) ?? '0'}",
+                                          ? "Amount: ${_rupees(vehicle['amount'])}"
+                                          : "Fee Due: ${_rupees(fee)}",
                                       style: TextStyle(
                                         fontSize: 16,
                                         fontWeight: FontWeight.bold,
@@ -747,16 +711,17 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
                                 Wrap(
                                   alignment: WrapAlignment.end,
                                   children: [
-                                    TextButton.icon(
-                                      icon: const Icon(Icons.print, size: 16),
-                                      label: const Text(
-                                        'Reprint',
-                                        style: TextStyle(fontSize: 12),
+                                    if (isCheckedOut)
+                                      TextButton.icon(
+                                        icon: const Icon(Icons.print, size: 16),
+                                        label: const Text(
+                                          'Reprint',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                        onPressed: _isCheckingOut
+                                            ? null
+                                            : () => _reprint(Map<String, dynamic>.from(vehicle)),
                                       ),
-                                      onPressed: _isCheckingOut
-                                          ? null
-                                          : () => _reprint(Map<String, dynamic>.from(vehicle)),
-                                    ),
                                     if (!isCheckedOut && fee != null)
                                       TextButton.icon(
                                         icon: const Icon(Icons.receipt_long, size: 16),
@@ -818,4 +783,10 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
 /// The server answered, and it has no such vehicle (as opposed to not answering).
 class _NoMatch implements Exception {
   const _NoMatch();
+}
+
+/// An amount as the slips show it: whole rupees ("Rs. 160", not the server's "160.00").
+String _rupees(Object? amount) {
+  final value = amount is num ? amount : num.tryParse(amount?.toString() ?? '');
+  return 'Rs. ${(value ?? 0).toStringAsFixed(0)}';
 }

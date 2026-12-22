@@ -60,15 +60,19 @@ void main() {
     expect(IrdBill.detailLines(full), contains('VAT 13%: Rs 11.50'));
   });
 
-  test('a paid exit at a billing mall waits for the internet; others finish offline', () async {
+  test('on the cloud too, no checkout finishes offline, free or paid, billing on or off', () async {
     const offline = {'error': 'SocketException'};
+    ApiEndpoints.baseUrl = 'https://24wheels.test/api/';
+    addTearDown(() => ApiEndpoints.baseUrl = '');
     await IrdBill.rememberFromLogin({'ird_billing_enabled': true});
     expect(await IrdBill.mustWaitForInternet(offline, 100), isTrue);
-    expect(await IrdBill.mustWaitForInternet(offline, 0), isFalse); // free exit: no bill needed
+    expect(await IrdBill.mustWaitForInternet(offline, 0), isTrue);
     expect(await IrdBill.mustWaitForInternet({'detail': 'Checkout successful', 'bill': null}, 100), isFalse);
 
     await IrdBill.rememberFromLogin({'ird_billing_enabled': false});
-    expect(await IrdBill.mustWaitForInternet(offline, 100), isFalse); // mall does not bill
+    expect(await IrdBill.mustWaitForInternet(offline, 100), isTrue);
+    expect(await IrdBill.mustWaitForInternet(offline, 0), isTrue);
+    expect(IrdBill.offlineBillMessage, allOf(contains('Not checked out'), contains('mobile data')));
   });
 
   test('on a mall PC no checkout finishes offline, free or paid, billing on or off', () async {

@@ -16,7 +16,6 @@ void main() {
   final paper = <String>[];
   final calls = <String>[];
   late int Function(http.Request) status;
-  String? qr;
   const slip = {'heading1': 'Jho Chhen Parking', 'full_name': 'Shanti'};
   final inside = {
     'vehicle_number': '4526', 'vehicle_type': 'Bike', 'receipt_id': 'R1',
@@ -30,14 +29,12 @@ void main() {
   setUp(() {
     paper.clear();
     calls.clear();
-    qr = null;
     status = (_) => 200;
     ApiEndpoints.baseUrl = 'http://test/api/';
     FlutterSecureStorage.setMockInitialValues({'access_token': 't'});
     SharedPreferences.setMockInitialValues({});
     messenger.setMockMethodCallHandler(const MethodChannel('com.example.test/printer'), (c) async {
       if (c.method == 'printText') paper.add(c.arguments['text']);
-      if (c.method == 'printQRCode') qr = c.arguments['data'];
       return null;
     });
     VehicleService.clientFactory = () => MockClient((r) async {
@@ -57,18 +54,6 @@ void main() {
   tearDown(() {
     VehicleService.clientFactory = http.Client.new;
     ApiEndpoints.baseUrl = '';
-  });
-
-  test('a car still inside gets the same receipt and QR, marked COPY, and nothing is sent', () async {
-    await SlipReprint.entry(inside, slip);
-    final text = paper.join('\n');
-    expect(text, contains('*** COPY ***'));
-    expect(text, contains('Receipt ID: R1'));
-    expect(text, contains('Reprinted By: Shanti'));
-    final parts = qr!.split(';');
-    expect(parts.take(3), ['4526', 'Bike', 'R1']);
-    expect(DateTime.parse(parts[3]).toUtc(), DateTime.utc(2026, 12, 21, 4, 7, 21, 224, 566));
-    expect(calls, isEmpty);
   });
 
   test('a car that left gets its bill as a counted copy', () async {

@@ -76,7 +76,7 @@ class SyncService {
             for (var i = 0; i < batch.length; i++)
               if (!failedRows.contains(i + 1)) batch[i],
           ];
-          await _dbHelper.markRecordsAsSynced(sent);
+          await _dbHelper.removeSentRecords(sent);
           debugPrint('Synced ${sent.length} of ${batch.length} records');
         }
       } catch (e) {
@@ -112,39 +112,12 @@ class SyncService {
         // 1. Sync pending records before cleaning
         await _syncData();
 
-        final now = DateTime.now();
-        final todayPrefix =
-            '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-
-        // 14-day retention cutoff for abandoned / un-checked-out vehicles
-        final fourteenDaysAgo = now.subtract(const Duration(days: 14));
-        final cutoff14DaysStr =
-            '${fourteenDaysAgo.year}-${fourteenDaysAgo.month.toString().padLeft(2, '0')}-${fourteenDaysAgo.day.toString().padLeft(2, '0')} '
-            '${fourteenDaysAgo.hour.toString().padLeft(2, '0')}:${fourteenDaysAgo.minute.toString().padLeft(2, '0')}:${fourteenDaysAgo.second.toString().padLeft(2, '0')}';
-
         final db = await _dbHelper.database;
 
-        // A. Safe Daily Cleanup:
-        // Delete records that are already synced (is_synced = 1), already checked out, and not from today.
-        final completedCount = await db.delete(
-          'parking_records',
-          where:
-              'is_synced = 1 AND checkout_time IS NOT NULL AND checkout_time NOT LIKE ?',
-          whereArgs: ['$todayPrefix%'],
-        );
-
-        // B. Standard 14-Day Retention Rule for Abandoned / Runaway Vehicles:
-        // Delete records that are already synced (is_synced = 1), never checked out (checkout_time IS NULL), but entered > 14 days ago.
-        final abandonedCount = await db.delete(
-          'parking_records',
-          where:
-              'is_synced = 1 AND checkout_time IS NULL AND checkin_time < ?',
-          whereArgs: [cutoff14DaysStr],
-        );
-
-        debugPrint(
-          'Cleanup: Deleted $completedCount completed records and $abandonedCount abandoned (>14d) records',
-        );
+        // Records an older app version kept after sending them: the server has them, and
+        // nothing on this POS reads them any more. Unsent records always stay.
+        final sentCount = await db.delete('parking_records', where: 'is_synced = 1');
+        debugPrint('Cleanup: deleted $sentCount records the server already has');
       } catch (e) {
         debugPrint('Safe cleanup error: $e');
       }

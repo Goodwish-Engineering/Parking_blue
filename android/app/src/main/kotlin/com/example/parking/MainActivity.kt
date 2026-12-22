@@ -52,6 +52,16 @@ class MainActivity : FlutterActivity(), NfcAdapter.ReaderCallback {
         }
     }
 
+    // Bound when the app starts, not by a screen: Search prints too, and with no printer every
+    // command was dropped without an error, so the app said "printed" and no paper came
+    private fun bindPrinter() {
+        val intent = Intent().apply {
+            setPackage("com.iposprinter.iposprinterservice")
+            action = "com.iposprinter.iposprinterservice.IPosPrintService"
+        }
+        bindService(intent, printerServiceConnection, Context.BIND_AUTO_CREATE)
+    }
+
     // Scanner broadcast receiver
     private val scannerBroadcastReceiver: BroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -75,6 +85,7 @@ class MainActivity : FlutterActivity(), NfcAdapter.ReaderCallback {
         super.onCreate(savedInstanceState)
         NetworkProbe.askLocationOnce(this)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
+        bindPrinter()
 
         // Register scanner receiver
         val filter = IntentFilter().apply {
@@ -221,13 +232,18 @@ class MainActivity : FlutterActivity(), NfcAdapter.ReaderCallback {
         // Printer channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             try {
+                val prints = call.method in setOf(
+                    "setPrinterPrintFontSize", "setPrinterPrintAlignment",
+                    "printText", "printerPerformPrint", "printQRCode"
+                )
+                if (prints && mIPosPrinterService == null) {
+                    bindPrinter()
+                    result.error("PRINTER_NOT_READY", "Printer not connected", null)
+                    return@setMethodCallHandler
+                }
                 when (call.method) {
                     "bindPrinterService" -> {
-                        val intent = Intent().apply {
-                            setPackage("com.iposprinter.iposprinterservice")
-                            action = "com.iposprinter.iposprinterservice.IPosPrintService"
-                        }
-                        bindService(intent, printerServiceConnection, Context.BIND_AUTO_CREATE)
+                        if (mIPosPrinterService == null) bindPrinter()
                         result.success(null)
                     }
                     "initializePrinter" -> {

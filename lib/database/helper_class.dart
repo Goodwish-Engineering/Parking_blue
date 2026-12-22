@@ -124,55 +124,25 @@ class DatabaseHelper {
     });
   }
 
-  Future<List<Map<String, dynamic>>> searchVehicleLocally(
-    String query,
-  ) async {
+  /// Drops this POS's own note of a vehicle once the server has checked it out. The exit
+  /// and its bill live on the server; a note left behind would go on saying "parked".
+  /// An exit still waiting to be sent (saved by an older app) has a checkout time, so it
+  /// stays until the sync has sent it.
+  Future<int> forgetVehicle(String receiptId) async {
     final db = await database;
-    return await db.query(
-      'parking_records',
-      // Only the full number, as on the server: a part listed every car with those digits
-      where: 'LOWER(TRIM(vehicle_number)) = ? OR receipt_id = ? OR card_uid = ?',
-      whereArgs: [query.trim().toLowerCase(), query.trim(), query.toUpperCase()],
-      orderBy: '(checkout_time IS NULL) DESC, id DESC',
-    );
+    return _lock.synchronized(() => db.delete(
+          'parking_records',
+          where: 'receipt_id = ? AND checkout_time IS NULL',
+          whereArgs: [receiptId],
+        ));
   }
 
-  Future<int> updateCheckOutRecord(Map<String, dynamic> record) async {
-    final db = await database;
-    return await _lock.synchronized(() async {
-      final updated = await db.update(
-        'parking_records',
-        {
-          'checkout_time': record['checkout_time'],
-          'checkedout_by': record['checkedout_by'],
-          'amount': record['amount'],
-          'duration': record['duration'],
-          'payment_method': record['payment_method'],
-          'is_synced': 0,
-        },
-        where: 'receipt_id = ?',
-        whereArgs: [record['receipt_id']],
-      );
-
-      // If record does not exist on this POS (e.g. check-in was on another POS offline),
-      // insert it so this POS can sync the checkout and collected amount to server!
-      if (updated == 0) {
-        await db.insert('parking_records', {
-          'receipt_id': record['receipt_id'],
-          'vehicle_number': record['vehicle_number'] ?? '',
-          'vehicle_type': record['vehicle_type'] ?? '',
-          'checkin_time': record['checkin_time'],
-          'checkout_time': record['checkout_time'],
-          'checkedout_by': record['checkedout_by'],
-          'amount': record['amount'],
-          'duration': record['duration'],
-          'payment_method': record['payment_method'],
-          'is_synced': 0,
-        });
-        return 1;
-      }
-      return updated;
-    });
+  /// After a live check-in: once the server answers that it has the vehicle (saved now, or
+  /// saved before), this POS keeps nothing of it. No answer, or a refusal, keeps the record
+  /// for the every-minute upload, which sends it again; the server never saves a slip twice.
+  Future<void> forgetIfServerHasIt(Map<String, dynamic> answer, String receiptId) async {
+    if (answer.containsKey('error') || answer.containsKey('status_code')) return;
+    await forgetVehicle(receiptId);
   }
 
   Future<List<Map<String, dynamic>>> getUnsyncedRecords() async {
@@ -180,17 +150,17 @@ class DatabaseHelper {
     return await db.query('parking_records', where: 'is_synced = 0');
   }
 
-  /// Marks uploaded records as sent -- but only those unchanged since they were read for
-  /// the upload. An exit saved while the upload was on its way was not in it, so that
-  /// record stays unsent and its exit goes with the next sync instead of being lost.
-  Future<void> markRecordsAsSynced(List<Map<String, dynamic>> sent) async {
+  /// Deletes uploaded records: the server has them, and this POS keeps only what is still
+  /// waiting to be sent. Only records unchanged since they were read for the upload go; one
+  /// changed while the upload was on its way was not in it, so it stays for the next sync.
+  Future<void> removeSentRecords(List<Map<String, dynamic>> sent) async {
     if (sent.isEmpty) return;
     final db = await database;
     await _lock.synchronized(() async {
       final batch = db.batch();
       for (final r in sent) {
-        batch.rawUpdate(
-          'UPDATE parking_records SET is_synced = 1 '
+        batch.rawDelete(
+          'DELETE FROM parking_records '
           'WHERE id = ? AND checkout_time IS ? AND amount IS ?',
           [r['id'], r['checkout_time'], r['amount']],
         );

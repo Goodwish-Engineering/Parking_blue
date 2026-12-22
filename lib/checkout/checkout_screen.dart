@@ -159,25 +159,8 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         }
       }
 
-      // 2. SECONDARY: Look up in local SQLite for active card checkin
-      if (parsedData == null) {
-        final record = await _dbHelper.getRecordByCardUid(cardUid);
-        if (record != null) {
-          final checkInTimeStr = record['checkin_time']?.toString() ?? '';
-          final checkInTime =
-              DateTime.tryParse(checkInTimeStr) ?? DateTime.now();
-
-          parsedData = {
-            'vehicleNumber': record['vehicle_number']?.toString() ?? '',
-            'vehicleType': record['vehicle_type']?.toString() ?? '',
-            'receiptID': record['receipt_id']?.toString() ?? '',
-            'checkInTime': checkInTime,
-            'cardUid': cardUid,
-          };
-        }
-      }
-
-      // 3. TERTIARY: Search online backend if not found locally
+      // 2. Otherwise only the server's answer counts: a note kept on this POS can be out
+      //    of date (the car may have left at another POS).
       if (parsedData == null) {
         try {
           final searchResults =
@@ -201,12 +184,8 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       }
 
       if (parsedData != null) {
-        bool isAlreadyOut = _alreadyCheckedOut;
-        final localRec = await _dbHelper
-            .getRecordByReceiptId(parsedData['receiptID']?.toString() ?? '');
-        if (localRec != null && localRec['checkout_time'] != null) {
-          isAlreadyOut = true;
-        }
+        // Already out? Only the server knows: it refuses a second checkout.
+        final isAlreadyOut = _alreadyCheckedOut;
 
         // The exit time is fixed when the card or slip is read, as on the NB55, so the fee
         // shown, the amount charged and the time on the slip all belong together.
@@ -256,12 +235,8 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         return;
       }
 
-      bool isAlreadyOut = false;
-      final localRec = await _dbHelper
-          .getRecordByReceiptId(parsedData['receiptID']?.toString() ?? '');
-      if (localRec != null && localRec['checkout_time'] != null) {
-        isAlreadyOut = true;
-      }
+      // Already out? Only the server knows: it refuses a second checkout.
+      final isAlreadyOut = false;
 
       parsedData['checkOutTime'] = DateTime.now(); // as in _processCardScan
       setState(() {
@@ -412,7 +387,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     setState(() => isLoading = true);
 
     try {
-      final id = widget.parkingSlipDetails['id'] ?? '';
       final checkoutTime = ticketData!['checkOutTime'] as DateTime;
       final receiptId = ticketData!['receiptID'];
       final vehicleNumber = ticketData!['vehicleNumber'];
@@ -473,41 +447,39 @@ class _CheckoutScreenState extends State<CheckoutScreen>
         return; // nothing printed or saved: pressing again online makes the bill
       }
 
-      // 2) Success (2xx), or offline with no bill needed (free exit, or a mall
-      //    that does not bill) -> finalize locally; the CSV sync uploads it later.
-      await _printReceipt(
-        vehicleNumber: vehicleNumber,
-        vehicleType: vehicleType,
-        receiptId: receiptId,
-        checkInTime: checkInTime,
-        checkoutTime: checkoutTime,
-        amount: amount,
-        paymentMethod: paymentMethod,
-        checkoutResponse: response,
-      );
+      // 2) The server saved the exit (2xx): print, then this POS forgets the car.
+      //    A printer problem must not stop the rest below.
+      var printed = false;
+      try {
+        await _printReceipt(
+          vehicleNumber: vehicleNumber,
+          vehicleType: vehicleType,
+          receiptId: receiptId,
+          checkInTime: checkInTime,
+          checkoutTime: checkoutTime,
+          amount: amount,
+          paymentMethod: paymentMethod,
+          checkoutResponse: response,
+        );
+        printed = true;
+      } catch (_) {}
 
-      await _dbHelper.updateCheckOutRecord({
-        'checkedout_by': id,
-        'receipt_id': receiptId,
-        'vehicle_number': vehicleNumber,
-        'vehicle_type': vehicleType,
-        'checkout_time': checkoutTime.toString(),
-        'amount': amount,
-        'checkin_time': checkInTime.toString(),
-        'duration': '${checkoutTime.difference(checkInTime).inMinutes} mins',
-        'payment_method': paymentMethod,
-      });
+      await _dbHelper.forgetVehicle(receiptId.toString());
 
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Checkout successful — '
-            '${paymentMethod == 'QR' ? 'QR' : 'Cash'} '
-            'Rs. ${amount.toStringAsFixed(0)}',
+            printed
+                ? 'Checkout successful — '
+                    '${paymentMethod == 'QR' ? 'QR' : 'Cash'} '
+                    'Rs. ${amount.toStringAsFixed(0)}'
+                : 'Checked out, but the paper did not print. '
+                    'Search the vehicle and press Reprint.',
           ),
-          backgroundColor: Colors.green,
+          backgroundColor: printed ? Colors.green : Colors.orange,
+          duration: Duration(seconds: printed ? 4 : 8),
         ),
       );
 

@@ -28,20 +28,17 @@ class IrdBill {
 
   static String get offlineBillMessage => onMallPc
       ? 'Cannot reach the mall PC. Not checked out. Check the Wi-Fi and that the PC is on, then press again.'
-      : 'No internet. The bill cannot be made offline. Turn on hotspot or mobile data and press again.';
+      : 'No internet. Not checked out. Turn on hotspot or mobile data, then press again.';
 
-  /// Whether this exit has to wait for the internet. Only the server can make the IRD bill,
-  /// and the tax office does not allow a provisional receipt in its place, so a paid exit at
-  /// a billing mall is not finished offline: nothing is printed or saved, and pressing again
-  /// once connected makes the real bill. On a mall PC no checkout finishes offline at all,
-  /// free or paid, billing on or off: only the PC records exits and makes bills. Elsewhere,
-  /// free exits and malls that do not bill still finish offline as before.
+  /// Whether this exit has to wait for the server: always, when it did not answer. Only the
+  /// server (the mall's PC, or the cloud) records exits and makes bills, so no checkout
+  /// finishes offline, free or paid, billing on or off: nothing is printed or saved, and
+  /// pressing again once connected checks the car out.
   static Future<bool> mustWaitForInternet(
     Map<String, dynamic> checkoutResponse,
     double amount,
   ) async =>
-      isOffline(checkoutResponse) &&
-      (onMallPc || (amount > 0 && await isOn()));
+      isOffline(checkoutResponse);
 
   /// The bill to print after a checkout, or null when there is none (billing
   /// off, nothing charged, offline or an older server). The print is recorded
@@ -67,13 +64,18 @@ class IrdBill {
   static Future<Map<String, dynamic>?> forReprint(String receiptId) async {
     final token = await SecureStorage.getAccessToken();
     final client = VehicleService.clientFactory();
+    // Not billing, as far as this POS knows: the plain slip needs nothing from the server, so
+    // a weak connection holds the paper up for 2 seconds at most
+    final wait = Duration(seconds: await isOn() ? 6 : 2);
     try {
       final found = await client.get(
         Uri.parse('${ApiEndpoints.baseUrl}billing/bills/by-receipt/$receiptId/'),
         headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 6));
+      ).timeout(wait);
       if (found.statusCode == 404) return null;
       if (found.statusCode != 200) throw http.ClientException('HTTP ${found.statusCode}');
+      // It has a bill, so billing is on: from here a plain slip must not take its place
+      await (await SharedPreferences.getInstance()).setBool(_billingOnKey, true);
       final printed = await client.post(
         Uri.parse('${ApiEndpoints.baseUrl}billing/bills/${json.decode(found.body)['bill_id']}/print/'),
         headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $token'},
@@ -85,7 +87,7 @@ class IrdBill {
     }
   }
 
-  /// A network error (no HTTP status) means the checkout was saved offline.
+  /// A network error (no HTTP status): the server never answered the checkout.
   static bool isOffline(Map<String, dynamic> checkoutResponse) =>
       checkoutResponse.containsKey('error') &&
       !checkoutResponse.containsKey('status_code');
