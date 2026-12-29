@@ -14,7 +14,7 @@ import io.flutter.plugin.common.MethodChannel
  * Reads this POS's own Wi-Fi state for the app's network recorder, so an offline checkout
  * can be explained afterwards (Wi-Fi off, which box, signal, address).
  *
- * Kept apart from MainActivity on purpose: the printer, scanner and NFC code there is not
+ * Kept apart from MainActivity on purpose: the printer and scanner code there is not
  * touched beyond the two calls that hook this in, and anything that goes wrong here is
  * caught and answered as an "error" field instead of reaching the rest of the app.
  */

@@ -51,7 +51,7 @@ class IrdBill {
     if (checkoutResponse.containsKey('error')) return null;
     final bill = checkoutResponse['bill'];
     await _rememberBillingOn(checkoutResponse, amount);
-    if (bill is! Map) return null;
+    if (bill is! Map || bill['is_bill_active'] == false) return null;
 
     final checkoutBill = Map<String, dynamic>.from(bill);
     return await _recordPrint(checkoutBill['bill_id']) ?? checkoutBill;
@@ -61,6 +61,8 @@ class IrdBill {
   /// or a free exit). The print is recorded on the server first, so the paper says "Copy of
   /// Original (n)". Throws when the server cannot be reached: an unrecorded copy is never
   /// printed, because it would look like a second original.
+  ///
+  /// Throws a [BillRefused] for a cancelled bill, which is never printed again.
   static Future<Map<String, dynamic>?> forReprint(String receiptId) async {
     final token = await SecureStorage.getAccessToken();
     final client = VehicleService.clientFactory();
@@ -74,6 +76,9 @@ class IrdBill {
       ).timeout(wait);
       if (found.statusCode == 404) return null;
       if (found.statusCode != 200) throw http.ClientException('HTTP ${found.statusCode}');
+      if (json.decode(found.body)['is_bill_active'] == false) {
+        throw const BillRefused('This bill was cancelled. A cancelled bill is not printed.');
+      }
       // It has a bill, so billing is on: from here a plain slip must not take its place
       await (await SharedPreferences.getInstance()).setBool(_billingOnKey, true);
       final printed = await client.post(
@@ -82,6 +87,64 @@ class IrdBill {
       ).timeout(const Duration(seconds: 6));
       if (printed.statusCode != 200) throw http.ClientException('HTTP ${printed.statusCode}');
       return Map<String, dynamic>.from(json.decode(printed.body));
+    } finally {
+      client.close();
+    }
+  }
+
+  static const _canCancelKey = 'can_cancel_bill';
+
+  /// Whether this operator may cancel bills and issue credit notes, as the server said at login. The server checks
+  /// again when a bill is cancelled; this only decides whether the button is shown.
+  static Future<bool> canCancel() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_canCancelKey) ?? false;
+  }
+
+  static const _noAnswer = 'No answer from the server. Check the connection, then try again.';
+
+  /// The bill of a checked-out ticket as it stands now: whether it is still active, and its
+  /// credit note if it has one. Throws a [BillRefused] with words for the operator.
+  static Future<Map<String, dynamic>> find(String receiptId) async {
+    final found = await _ask('GET', 'billing/bills/by-receipt/$receiptId/');
+    if (found.statusCode == 404) throw const BillRefused('This exit has no bill.');
+    if (found.statusCode != 200) throw BillRefused('Not done (error ${found.statusCode}).');
+    return Map<String, dynamic>.from(json.decode(found.body));
+  }
+
+  /// Cancels a bill made by mistake. Nothing is printed: the bill stays in the reports.
+  static Future<void> cancel(Object? billId, String reason) =>
+      _reverse('billing/bills/$billId/cancel/', reason);
+
+  /// Gives a bill's money back and returns the credit note to print.
+  static Future<Map<String, dynamic>> issueCreditNote(Object? billId, String reason) async =>
+      Map<String, dynamic>.from((await _reverse('billing/bills/$billId/credit-note/', reason))['printable']);
+
+  static Future<Map<String, dynamic>> _reverse(String path, String reason) async {
+    final done = await _ask('POST', path, body: {'reason': reason.trim()});
+    if (done.statusCode == 200 || done.statusCode == 201) {
+      return Map<String, dynamic>.from(json.decode(done.body));
+    }
+    if (done.statusCode == 403) throw const BillRefused('You are not allowed to do this. Ask the manager.');
+    Object? said;
+    try {
+      said = json.decode(done.body)['error']; // the server says why, in plain words
+    } catch (_) {}
+    throw BillRefused(said is String ? said : 'Not done (error ${done.statusCode}).');
+  }
+
+  static Future<http.Response> _ask(String method, String path, {Object? body}) async {
+    final client = VehicleService.clientFactory();
+    try {
+      final request = http.Request(method, Uri.parse('${ApiEndpoints.baseUrl}$path'))
+        ..headers.addAll({
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ${await SecureStorage.getAccessToken()}',
+        });
+      if (body != null) request.body = json.encode(body);
+      return await http.Response.fromStream(await client.send(request)).timeout(const Duration(seconds: 8));
+    } catch (_) {
+      throw const BillRefused(_noAnswer);
     } finally {
       client.close();
     }
@@ -101,9 +164,10 @@ class IrdBill {
   /// Saves what the server says at login, so even a new or reinstalled POS
   /// marks its offline slips correctly. An older server says nothing.
   static Future<void> rememberFromLogin(Map<String, dynamic> loginResponse) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_canCancelKey, loginResponse['can_cancel_bill'] == true);
     final billingOn = loginResponse['ird_billing_enabled'];
     if (billingOn is! bool) return;
-    final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_billingOnKey, billingOn);
   }
 
@@ -147,7 +211,10 @@ class IrdBill {
     return null;
   }
 
-  /// Seller, invoice type and copy label: the top of the bill (IRD Annex 6).
+  /// Whether this paper is a credit note (IRD's Sales Return bill).
+  static bool isCreditNote(Map<String, dynamic> paper) => paper['credit_note_no'] != null;
+
+  /// Seller, then the paper's title and copy label: the top of a bill or a credit note.
   static List<String> headingLines(Map<String, dynamic> bill) {
     final seller = Map<String, dynamic>.from(bill['seller'] ?? const {});
     return [
@@ -156,23 +223,37 @@ class IrdBill {
       'PAN/VAT No: ${_text(seller['pan'])}',
       if (_text(seller['phone']).isNotEmpty) 'Phone: ${_text(seller['phone'])}',
       '',
-      _text(bill['invoice_title']),
+      if (isCreditNote(bill)) ...[
+        _text(bill['document_title']),
+        '(${_text(bill['subtitle'])})',
+      ] else
+        _text(bill['invoice_title']),
       if (_text(bill['copy_label']).isNotEmpty) _text(bill['copy_label']),
-      if (bill['is_bill_active'] == false) '*** CANCELLED ***',
     ];
   }
 
-  /// Bill number, dates, buyer, items and the VAT split.
+  /// Bill number, dates, buyer, items and the price; for a credit note, the bill it reverses
+  /// and why. The server decides which price lines a bill shows, so that the POS and the
+  /// website cannot drift apart: VAT separately on a tax invoice, VAT included on an
+  /// abbreviated one (VAT Rules 2053, Schedules 5 and 6).
   static List<String> detailLines(Map<String, dynamic> bill) {
     final items = (bill['items'] as List? ?? const [])
         .map((item) => Map<String, dynamic>.from(item as Map));
-    final saleDate = _text(bill['transaction_date_bs']);
-    final issueDate = _text(bill['invoice_issue_date_bs']);
+    final note = isCreditNote(bill);
     return [
-      'Bill No: ${_text(bill['bill_no'])}',
-      'Fiscal Year: ${_text(bill['fiscal_year'])}',
-      'Date: $issueDate (BS)',
-      if (saleDate.isNotEmpty && saleDate != issueDate) 'Sale Date: $saleDate (BS)',
+      if (note) ...[
+        'Credit Note No: ${_text(bill['credit_note_no'])}',
+        'Fiscal Year: ${_text(bill['fiscal_year'])}',
+        'Date: ${_text(bill['credit_note_date_bs'])} (BS)',
+        'Against Bill No: ${_text(bill['against_bill_no'])}',
+        'Bill Date: ${_text(bill['against_bill_date_bs'])} (BS)',
+      ] else ...[
+        'Bill No: ${_text(bill['bill_no'])}',
+        'Fiscal Year: ${_text(bill['fiscal_year'])}',
+        'Transaction Date: ${_text(bill['transaction_date_bs'])}',
+        'Invoice Date: ${_text(bill['invoice_issue_date_bs'])}',
+      ],
+      if (_text(bill['tax_rate_line']).isNotEmpty) _text(bill['tax_rate_line']),
       // Annex 6 prints these three on BOTH the tax invoice and the abbreviated one, so
       // the labels are always here and simply stand empty for a visitor who gave nothing.
       "Purchaser's Name: ${_text(bill['customer_name'])}",
@@ -184,18 +265,29 @@ class IrdBill {
         '${_text(item['quantity'])} x Rs ${_text(item['rate'])} = Rs ${_text(item['amount'])}',
       ],
       divider,
-      if (_text(bill['discount']) != '0.00') 'Discount: Rs ${_text(bill['discount'])}',
-      'Taxable Amount: Rs ${_text(bill['taxable_amount'])}',
-      // Only the full tax invoice carries a VAT line: Annex 6's abbreviated layout goes
-      // straight from the taxable amount to the total. The server decides which this is,
-      // because the same rule has to hold on the website's print.
-      if (bill['show_vat_line'] == true)
+      if (_text(bill['discount']).isNotEmpty) 'Discount: Rs ${_text(bill['discount'])}',
+      // An older server does not say, and it always wanted the taxable amount
+      if (note || bill['show_taxable_line'] != false)
+        'Taxable Amount: Rs ${_text(bill['taxable_amount'])}',
+      if (note ? _text(bill['vat_rate']) != '0' : bill['show_vat_line'] == true)
         'VAT ${_text(bill['vat_rate'])}%: Rs ${_text(bill['vat_amount'])}',
-      'Total: Rs ${_text(bill['total_amount'])}',
+      '${note ? 'Total Returned' : 'Total'}: Rs ${_text(bill['total_amount'])}',
       _text(bill['total_in_words']),
-      'Paid by: ${_text(bill['payment_method']) == 'QR' ? 'QR' : 'Cash'}',
+      if (note)
+        'Reason: ${_text(bill['reason'])}'
+      else
+        'Paid by: ${_text(bill['payment_method']) == 'QR' ? 'QR' : 'Cash'}',
     ];
   }
 
   static String _text(Object? value) => (value ?? '').toString().trim();
+}
+
+/// The server did not do what was asked with a bill; [message] tells the operator why.
+class BillRefused implements Exception {
+  final String message;
+  const BillRefused(this.message);
+
+  @override
+  String toString() => message;
 }

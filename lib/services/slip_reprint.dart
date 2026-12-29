@@ -13,14 +13,22 @@ class SlipReprint {
   static DateTime _time(Object? value) => DateTime.parse('$value').toLocal();
 
   /// Throws when the server cannot be reached and the mall issues IRD bills.
-  static Future<void> exit(Map<String, dynamic> item, Map<String, String> slip) async {
+  ///
+  /// With a [creditNote], that paper is printed instead, with the same vehicle details under it.
+  static Future<void> exit(
+    Map<String, dynamic> item,
+    Map<String, String> slip, {
+    Map<String, dynamic>? creditNote,
+  }) async {
     final amount = double.tryParse('${item['amount']}') ?? 0;
     final checkIn = _time(item['checkin_time']);
     final checkOut = _time(item['checkout_time']);
-    Map<String, dynamic>? bill;
-    if (amount > 0) {
+    Map<String, dynamic>? bill = creditNote;
+    if (bill == null && amount > 0) {
       try {
         bill = await IrdBill.forReprint('${item['receipt_id']}');
+      } on BillRefused {
+        rethrow;
       } catch (_) {
         if (await IrdBill.isOn()) rethrow; // it has a bill: a plain slip must not replace it
       }
@@ -39,7 +47,7 @@ class SlipReprint {
         ...IrdBill.detailLines(bill),
         IrdBill.divider,
         ...parking,
-        ..._reprintedBy(slip),
+        ..._operator(slip, creditNote == null ? 'Reprinted By' : 'Issued By'),
       ], size: 25, align: 0, feed: 85);
       return;
     }
@@ -47,7 +55,7 @@ class SlipReprint {
     await _text([
       ...parking,
       if (amount > 0) 'Paid by: ${item['payment_method'] == 'QR' ? 'QR' : 'Cash'}',
-      ..._reprintedBy(slip),
+      ..._operator(slip, 'Reprinted By'),
     ], size: 25, align: 0, feed: 20);
     await _text([SlipText.total(amount)], size: 35, align: 1, feed: 80);
   }
@@ -57,9 +65,9 @@ class SlipReprint {
           if ((slip[key] ?? '').trim().isNotEmpty) slip[key]!.trim(),
       ];
 
-  static List<String> _reprintedBy(Map<String, String> slip) {
+  static List<String> _operator(Map<String, String> slip, String label) {
     final name = (slip['full_name'] ?? '').trim();
-    return name.isEmpty ? const [] : ['Reprinted By: $name'];
+    return name.isEmpty ? const [] : ['$label: $name'];
   }
 
   static Future<void> _text(List<String> lines,

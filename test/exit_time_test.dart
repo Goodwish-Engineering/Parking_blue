@@ -10,6 +10,7 @@ import 'package:parking/checkout/checkout_screen.dart';
 import 'package:parking/database/helper_class.dart';
 import 'package:parking/drawer/searchvehicle.dart';
 import 'package:parking/home/models/vehicleratemodel.dart';
+import 'package:parking/services/scanner_input.dart';
 import 'package:sqflite/sqflite.dart';
 // ignore: depend_on_referenced_packages
 import 'package:sqflite_android/sqflite_android.dart';
@@ -34,6 +35,7 @@ void main() {
   };
 
   setUp(() async {
+    ScannerInput.start(); // as main() does: scans reach the open checkout screen
     sent.clear();
     // 60 min 50 s ago: Rs 25 now, Rs 40 from the 61st minute, 10 seconds later
     checkIn = DateTime.now().subtract(const Duration(minutes: 60, seconds: 50));
@@ -43,7 +45,6 @@ void main() {
     mock('plugins.flutter.io/path_provider', (_) async => '.');
     mock('com.example.test/printer', (_) async => 0);
     mock('com.example.test/scanner', (_) async => true);
-    mock('com.example.test/nfc', (_) async => true);
     mock('com.tekartik.sqflite', (c) async {
       if (c.method == 'getDatabasesPath') return '.';
       if (c.method == 'openDatabase') return {'id': 1};
@@ -101,8 +102,8 @@ void main() {
     ));
     await settle(t);
     await binding.defaultBinaryMessenger.handlePlatformMessage(
-      'com.example.test/nfc', const StandardMethodCodec().encodeMethodCall(MethodCall('onCardScanned', {
-        'cardUid': 'AA', 'ticketData': '4526;Bike;R1;${checkIn.toIso8601String()}'})), (_) {});
+      'com.example.test/scanner', const StandardMethodCodec().encodeMethodCall(MethodCall('onScanData',
+        '4526;Bike;R1;${checkIn.toIso8601String()}')), (_) {});
     await untilFeeShown(t);
     await untilNextStep(t);
     await t.tap(find.text('CASH'));

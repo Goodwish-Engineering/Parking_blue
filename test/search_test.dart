@@ -13,6 +13,7 @@ import 'package:parking/database/helper_class.dart';
 import 'package:parking/drawer/searchvehicle.dart';
 import 'package:parking/checkout/checkout_screen.dart';
 import 'package:parking/home/models/vehicleratemodel.dart';
+import 'package:parking/services/scanner_input.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 // ignore: depend_on_referenced_packages
@@ -47,6 +48,7 @@ void main() {
   Future<http.Response> silent() => Completer<http.Response>().future; // connected, never answers
 
   setUp(() async {
+    ScannerInput.start(); // as main() does: scans reach the open checkout screen
     paper.clear();
     calls.clear();
     saved.clear();
@@ -59,7 +61,6 @@ void main() {
         messenger.setMockMethodCallHandler(MethodChannel(name), f);
     mock('plugins.flutter.io/path_provider', (_) async => '.');
     mock('com.example.test/scanner', (_) async => true);
-    mock('com.example.test/nfc', (_) async => true);
     mock('com.example.test/printer', (c) async {
       if (c.method.startsWith('print') && !printerWorks) throw PlatformException(code: 'PRINTER_NOT_READY');
       if (c.method == 'printText') paper.add(c.arguments['text']);
@@ -166,6 +167,58 @@ void main() {
     await until(t, () => shows('Copy printed'));
   });
 
+  testWidgets('"Cancel bill" shows only to staff allowed to cancel, and only on a car that paid and left', (t) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('ird_billing_on', true);
+    server = (_) async => found(out: true);
+    await search(t);
+    await until(t, () => shows('Reprint'));
+    expect(shows('Cancel bill'), isFalse);
+
+    await prefs.setBool('can_cancel_bill', true);
+    await t.pumpWidget(const SizedBox());
+    await search(t);
+    await until(t, () => shows('Cancel bill'));
+
+    server = (_) async => found();
+    await t.tap(find.text('Search'));
+    await until(t, () => shows('PARKED INSIDE'));
+    expect(shows('Cancel bill'), isFalse);
+  });
+
+  testWidgets('Search: a credit note asks why, prints, and prints again without asking', (t) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('ird_billing_on', true);
+    await prefs.setBool('can_cancel_bill', true);
+    Map<String, Object?>? issued;
+    const note = {'credit_note_no': 1, 'document_title': 'CREDIT NOTE', 'subtitle': 'Sales Return', 'reason': 'Charged twice'};
+    server = (r) async {
+      if (r.url.path.contains('by-receipt')) {
+        return http.Response(json.encode({'bill_id': 7, 'bill_no': 23, 'is_bill_active': true, 'credit_note': issued}), 200);
+      }
+      if (r.method == 'POST') {
+        issued = note;
+        return http.Response(json.encode({'printable': note}), 201);
+      }
+      return found(out: true);
+    };
+    await search(t);
+    await until(t, () => shows('Credit note'));
+    await t.tap(find.text('Credit note'));
+    await until(t, () => shows('Give the money back?'));
+    await t.enterText(find.byType(TextField).last, 'Charged twice');
+    await t.pump();
+    await t.tap(find.widgetWithText(ElevatedButton, 'Credit note'));
+    await until(t, () => shows('Credit note printed'));
+    expect(paper.join('\n'), contains('CREDIT NOTE'));
+
+    paper.clear();
+    await until(t, () => !shows('Give the money back?'));
+    await t.tap(find.text('Credit note'));
+    await until(t, () => paper.isNotEmpty);
+    expect(shows('Give the money back?'), isFalse);
+  });
+
   testWidgets('Reprint with no printer does not say "Copy printed"', (t) async {
     server = (r) async => r.url.path.contains('by-receipt') ? http.Response('{}', 404) : found(out: true);
     printerWorks = false;
@@ -200,8 +253,8 @@ void main() {
       await t.pump(const Duration(milliseconds: 20));
     }
     Future<void> scan() => messenger.handlePlatformMessage(
-      'com.example.test/nfc', const StandardMethodCodec().encodeMethodCall(MethodCall('onCardScanned', {
-        'cardUid': 'AA', 'ticketData': '5113;Car;R1;${checkIn.toIso8601String()}'})), (_) {});
+      'com.example.test/scanner', const StandardMethodCodec().encodeMethodCall(MethodCall('onScanData',
+        '5113;Car;R1;${checkIn.toIso8601String()}')), (_) {});
     await scan();
     await until(t, () => shows('Rs. 160'));
     saved.clear();
@@ -221,8 +274,8 @@ void main() {
       await t.pump(const Duration(milliseconds: 20));
     }
     await messenger.handlePlatformMessage(
-      'com.example.test/nfc', const StandardMethodCodec().encodeMethodCall(MethodCall('onCardScanned', {
-        'cardUid': 'AA', 'ticketData': '5113;Car;R1;${checkIn.toIso8601String()}'})), (_) {});
+      'com.example.test/scanner', const StandardMethodCodec().encodeMethodCall(MethodCall('onScanData',
+        '5113;Car;R1;${checkIn.toIso8601String()}')), (_) {});
     await until(t, () => shows('Rs. 160'));
     saved.clear();
     await t.tap(find.text('CASH'));

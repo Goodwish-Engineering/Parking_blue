@@ -15,6 +15,13 @@ class CompanyBill {
   String get customerAddress => on ? address.text : '';
   String get customerPan => on ? pan.text : '';
 
+  /// A PAN is 9 digits. A bill cannot be corrected once issued, so a wrong one stops here.
+  static bool panOk(String pan) => pan.trim().isEmpty || RegExp(r'^[0-9]{9}$').hasMatch(pan.trim());
+  static const panMessage = 'The PAN must be 9 digits.';
+
+  /// Whether the bill can be issued with what has been typed so far.
+  bool get ready => !on || panOk(pan.text);
+
   /// A new vehicle: start from an empty, unticked box.
   void clear() {
     on = false;
@@ -70,13 +77,15 @@ class CompanyBillFields extends StatelessWidget {
           _field(bill.address, 'Address'),
           const SizedBox(height: 8),
           _field(bill.pan, 'Company PAN', keyboardType: TextInputType.number),
-          if (bill.pan.text.trim().isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
+          if (!bill.ready || bill.pan.text.trim().isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
               child: Text(
-                'Without the PAN this still prints as an abbreviated invoice, '
-                'and the company cannot claim the VAT.',
-                style: TextStyle(fontSize: 11, color: Colors.deepOrange),
+                bill.ready
+                    ? 'Without the PAN this still prints as an abbreviated invoice, '
+                        'and the company cannot claim the VAT.'
+                    : CompanyBill.panMessage,
+                style: const TextStyle(fontSize: 11, color: Colors.deepOrange),
               ),
             ),
           const SizedBox(height: 12),
@@ -130,11 +139,11 @@ Future<String?> askCompanyBill(BuildContext context, CompanyBill bill) {
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            onPressed: bill.on ? () => Navigator.pop(context, 'CASH') : null,
+            onPressed: bill.on && bill.ready ? () => Navigator.pop(context, 'CASH') : null,
             child: const Text('Cash'),
           ),
           ElevatedButton(
-            onPressed: bill.on ? () => Navigator.pop(context, 'QR') : null,
+            onPressed: bill.on && bill.ready ? () => Navigator.pop(context, 'QR') : null,
             child: const Text('QR'),
           ),
         ],

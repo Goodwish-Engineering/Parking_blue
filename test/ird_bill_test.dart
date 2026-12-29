@@ -16,8 +16,11 @@ final bill = <String, dynamic>{
   'customer_name': '',
   'customer_pan': '',
   'items': [
-    {'description': 'Parking fee - Bike BA1PA0001', 'quantity': 1, 'rate': '88.50', 'amount': '88.50'},
+    {'description': 'Parking fee - Bike BA1PA0001', 'quantity': 1, 'rate': '100.00', 'amount': '100.00'},
   ],
+  'tax_rate_line': 'Tax rate: 13% (included)',
+  'show_taxable_line': false,
+  'show_vat_line': false,
   'discount': '0.00',
   'taxable_amount': '88.50',
   'vat_rate': '13',
@@ -43,21 +46,28 @@ void main() {
     expect(lines, containsAll(<String>[
       'Bill No: 12',
       'Fiscal Year: 2083.084',
-      'Date: 2083.06.02 (BS)',
-      '1 x Rs 88.50 = Rs 88.50',
-      'Taxable Amount: Rs 88.50',
+      'Transaction Date: 2083.06.02',
+      'Invoice Date: 2083.06.02',
+      'Tax rate: 13% (included)',
+      '1 x Rs 100.00 = Rs 100.00',
+      'Discount: Rs 0.00',
       'Total: Rs 100.00',
       'One Hundred Rupees Only',
       'Paid by: Cash',
     ]));
-    // Annex 6: only the full tax invoice splits out the VAT
+    // VAT Rules Schedule 6: only the full tax invoice splits out the VAT
     expect(lines.any((line) => line.startsWith('VAT')), isFalse);
-    expect(lines.any((line) => line.startsWith('Discount')), isFalse);
+    expect(lines.any((line) => line.startsWith('Taxable')), isFalse);
   });
 
   test('a full tax invoice shows the VAT line', () {
-    final full = {...bill, 'invoice_title': 'TAX INVOICE', 'show_vat_line': true, 'customer_pan': '601234567'};
-    expect(IrdBill.detailLines(full), contains('VAT 13%: Rs 11.50'));
+    final full = {
+      ...bill, 'invoice_title': 'TAX INVOICE', 'show_vat_line': true, 'show_taxable_line': true,
+      'tax_rate_line': '', 'customer_pan': '601234567',
+    };
+    final lines = IrdBill.detailLines(full);
+    expect(lines, containsAllInOrder(['Discount: Rs 0.00', 'Taxable Amount: Rs 88.50', 'VAT 13%: Rs 11.50', 'Total: Rs 100.00']));
+    expect(lines.any((line) => line.startsWith('Tax rate')), isFalse);
   });
 
   test('on the cloud too, no checkout finishes offline, free or paid, billing on or off', () async {
@@ -86,9 +96,9 @@ void main() {
     expect(IrdBill.offlineBillMessage, contains('Not checked out'));
   });
 
-  test('reprints and cancelled bills say so', () {
-    final copy = {...bill, 'copy_label': 'Copy of Original (1)', 'is_bill_active': false};
-    expect(IrdBill.headingLines(copy), containsAllInOrder(['Copy of Original (1)', '*** CANCELLED ***']));
+  test('a reprint says so, and a cancelled bill never prints', () async {
+    expect(IrdBill.headingLines({...bill, 'copy_label': 'Copy of Original (1)'}), contains('Copy of Original (1)'));
+    expect(await IrdBill.billToPrint({'bill': {...bill, 'is_bill_active': false}}, 100), isNull);
   });
 
   test('no bill to print when offline or billing is off', () async {

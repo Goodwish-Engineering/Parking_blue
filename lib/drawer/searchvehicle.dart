@@ -9,6 +9,7 @@ import 'package:parking/checkout/company_bill_fields.dart';
 import 'package:parking/auth/api_endpoints.dart';
 import 'package:parking/auth/auth_service.dart';
 import 'package:parking/database/helper_class.dart';
+import 'package:parking/drawer/bill_reason_dialog.dart';
 import 'package:parking/home/models/vehicleratemodel.dart';
 import 'package:parking/services/ird_bill.dart';
 import 'package:parking/services/ird_bill_printer.dart';
@@ -38,6 +39,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
   bool _isLoading = false;
   bool _isCheckingOut = false;
   final CompanyBill _companyBill = CompanyBill();
+  bool _canCancelBills = false;
   String _selectedFilter = 'ALL'; // ALL | PARKED | CHECKED_OUT
   int freeTime = 0;
 
@@ -48,6 +50,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
   void initState() {
     super.initState();
     _loadInitialData();
+    _loadCancelRight();
   }
 
   @override
@@ -55,6 +58,16 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
     _vehicleNumberController.dispose();
     _companyBill.dispose();
     super.dispose();
+  }
+
+  /// Apart from the rates on purpose: a problem here only hides a button, never the fee.
+  Future<void> _loadCancelRight() async {
+    try {
+      final allowed = await IrdBill.isOn() && await IrdBill.canCancel();
+      if (mounted) setState(() => _canCancelBills = allowed);
+    } catch (e) {
+      debugPrint('Cancel bill stays hidden: $e');
+    }
   }
 
   Future<void> _loadInitialData() async {
@@ -224,7 +237,7 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       final cIn =
           DateTime.tryParse(item['checkin_time']?.toString() ?? '') ?? now;
 
-      // 1. Check out on the server first (same as the card screen): it rejects
+      // 1. Check out on the server first (same as the checkout screen): it rejects
       //    receipts that are already checked out, so no duplicate is printed,
       //    and it returns the IRD bill. With no answer nothing is printed or
       //    saved: the exit waits for the server.
@@ -386,7 +399,9 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       await SlipReprint.exit(item, parkingSlipDetails);
     } catch (e) {
       debugPrint('Reprint failed: $e');
-      problem = 'Not printed. Check the connection and the printer, then try again.';
+      problem = e is BillRefused
+          ? e.message
+          : 'Not printed. Check the connection and the printer, then try again.';
     }
     if (!mounted) return;
     setState(() => _isCheckingOut = false);
@@ -400,6 +415,83 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
       ),
     );
   }
+
+  /// Runs [work] on the vehicle's bill with the buttons held, and shows what came of it.
+  Future<void> _withBill(
+    Map<String, dynamic> item,
+    Future<String?> Function(Map<String, dynamic> bill) work,
+  ) async {
+    setState(() => _isCheckingOut = true);
+    String? message;
+    Color colour = Colors.green;
+    try {
+      message = await work(await IrdBill.find('${item['receipt_id']}'));
+    } on BillRefused catch (refused) {
+      message = refused.message;
+      colour = Colors.red;
+    }
+    if (!mounted) return;
+    setState(() => _isCheckingOut = false);
+    if (message == null) return; // the operator went back
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(message),
+        backgroundColor: colour,
+        duration: const Duration(seconds: 5),
+      ),
+    );
+  }
+
+  /// A bill made by mistake: cancelled with a reason, nothing printed.
+  Future<void> _cancelBill(Map<String, dynamic> item) => _withBill(item, (bill) async {
+        if (bill['is_bill_active'] == false) throw const BillRefused('This bill is already cancelled.');
+        if (bill['credit_note'] != null) {
+          throw const BillRefused('This bill has a credit note, so it cannot be cancelled.');
+        }
+        if (!mounted) return null;
+        final reason = await askBillReason(
+          context,
+          title: 'Cancel bill ${bill['bill_no']}?',
+          text: 'Vehicle ${item['vehicle_number']}, ${'Rs. ${(double.tryParse('${item['amount']}') ?? 0).toStringAsFixed(0)}'}. Only for a bill made by mistake. '
+              'Nothing is printed, and this cannot be undone.',
+          hint: 'e.g. Wrong vehicle',
+          action: 'Cancel bill',
+        );
+        if (reason == null) return null;
+        await IrdBill.cancel(bill['bill_id'], reason);
+        return 'Bill ${bill['bill_no']} is cancelled.';
+      });
+
+  /// Money given back to the customer: a credit note is issued and printed. Pressed again, it
+  /// prints the same credit note again.
+  Future<void> _creditNote(Map<String, dynamic> item) => _withBill(item, (bill) async {
+        if (bill['is_bill_active'] == false) {
+          throw const BillRefused('This bill is cancelled, so there is nothing to give back.');
+        }
+        var note = bill['credit_note'] as Map?;
+        if (note == null) {
+          if (!mounted) return null;
+          final reason = await askBillReason(
+            context,
+            title: 'Give the money back?',
+            text: 'Vehicle ${item['vehicle_number']}, bill ${bill['bill_no']}, ${'Rs. ${(double.tryParse('${item['amount']}') ?? 0).toStringAsFixed(0)}'}. '
+                'A credit note is printed for the customer. This cannot be undone.',
+            hint: 'e.g. Customer charged twice',
+            action: 'Credit note',
+          );
+          if (reason == null) return null;
+          note = await IrdBill.issueCreditNote(bill['bill_id'], reason);
+        }
+        try {
+          await SlipReprint.exit(item, parkingSlipDetails, creditNote: Map<String, dynamic>.from(note));
+        } catch (e) {
+          debugPrint('Credit note not printed: $e');
+          throw const BillRefused('The credit note is saved but did not print. Press Credit note again.');
+        }
+        return 'Credit note printed. Give it to the customer.';
+      });
 
   List<dynamic> get _filteredResults {
     if (_selectedFilter == 'PARKED') {
@@ -722,6 +814,30 @@ class _SearchLostVehicleScreenState extends State<SearchLostVehicleScreen> {
                                             ? null
                                             : () => _reprint(Map<String, dynamic>.from(vehicle)),
                                       ),
+                                    if (isCheckedOut &&
+                                        _canCancelBills &&
+                                        (double.tryParse('${vehicle['amount']}') ?? 0) > 0) ...[
+                                      TextButton.icon(
+                                        icon: const Icon(Icons.undo, size: 16, color: Colors.red),
+                                        label: const Text(
+                                          'Credit note',
+                                          style: TextStyle(fontSize: 12, color: Colors.red),
+                                        ),
+                                        onPressed: _isCheckingOut
+                                            ? null
+                                            : () => _creditNote(Map<String, dynamic>.from(vehicle)),
+                                      ),
+                                      TextButton.icon(
+                                        icon: const Icon(Icons.cancel_outlined, size: 16, color: Colors.red),
+                                        label: const Text(
+                                          'Cancel bill',
+                                          style: TextStyle(fontSize: 12, color: Colors.red),
+                                        ),
+                                        onPressed: _isCheckingOut
+                                            ? null
+                                            : () => _cancelBill(Map<String, dynamic>.from(vehicle)),
+                                      ),
+                                    ],
                                     if (!isCheckedOut && fee != null)
                                       TextButton.icon(
                                         icon: const Icon(Icons.receipt_long, size: 16),

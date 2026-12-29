@@ -1,4 +1,5 @@
 // ignore_for_file: avoid_print
+import 'package:parking/checkout/company_bill_fields.dart';
 import 'package:parking/services/fee_plan.dart';
 import 'package:parking/services/scanner_input.dart';
 import 'dart:async';
@@ -11,7 +12,6 @@ import 'package:parking/database/helper_class.dart';
 import 'package:parking/home/models/vehicleratemodel.dart';
 import 'package:parking/main.dart';
 
-import 'package:parking/services/nfc_service.dart';
 import 'package:parking/services/ird_bill.dart';
 import 'package:parking/services/ird_bill_printer.dart';
 import 'package:parking/services/slip_text.dart';
@@ -55,8 +55,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   final bool _showCamera = true;
   final DatabaseHelper _dbHelper = DatabaseHelper();
   final VehicleService vehicleService = VehicleService();
-  final NfcCardService _nfcService = NfcCardService();
-  StreamSubscription<NfcCardResult>? _nfcSubscription;
   int freeTime = 0;
 
   @override
@@ -65,7 +63,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     WidgetsBinding.instance.addObserver(this);
     _initializeCamera();
     _setupScannerListener();
-    _setupNfcListener();
     _initPrinter();
     fetchfreetime();
   }
@@ -77,8 +74,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     _buyerAddressController.dispose();
     _buyerPanController.dispose();
     WidgetsBinding.instance.removeObserver(this);
-    _nfcSubscription?.cancel();
-    _nfcService.stopListening();
     // Do NOT dispose _cameraController here since it's managed by CameraManager
     super.dispose();
   }
@@ -131,92 +126,6 @@ class _CheckoutScreenState extends State<CheckoutScreen>
     if (mounted) _processScanData(scanData);
   }
 
-  void _setupNfcListener() {
-    _nfcService.startListening();
-    _nfcSubscription = _nfcService.onCardScanned.listen((result) {
-      _processCardScan(result);
-    });
-  }
-
-  Future<void> _processCardScan(NfcCardResult result) async {
-    if (_isProcessingScan) return;
-
-    setState(() {
-      _isProcessingScan = true;
-      apiResponseMessage = null;
-    });
-
-    try {
-      final cardUid = result.cardUid;
-      final rawTicket = result.ticketData;
-      Map<String, dynamic>? parsedData;
-
-      // 1. PRIMARY (100% OFFLINE MULTI-POS): Read directly from Card internal chip!
-      if (rawTicket.isNotEmpty && rawTicket.contains(';')) {
-        parsedData = _parseQRCode(rawTicket);
-        if (parsedData != null) {
-          parsedData['cardUid'] = cardUid;
-        }
-      }
-
-      // 2. Otherwise only the server's answer counts: a note kept on this POS can be out
-      //    of date (the car may have left at another POS).
-      if (parsedData == null) {
-        try {
-          final searchResults =
-              await vehicleService.searchVehicle(query: cardUid);
-          if (searchResults.isNotEmpty) {
-            final s = searchResults[0];
-            final checkInTimeStr = s['checkin_time']?.toString() ?? '';
-            final checkInTime =
-                DateTime.tryParse(checkInTimeStr) ?? DateTime.now();
-
-            parsedData = {
-              'vehicleNumber': s['vehicle_number']?.toString() ?? '',
-              'vehicleType': s['vehicle_type']?.toString() ?? '',
-              'receiptID': s['receipt_id']?.toString() ?? '',
-              'checkInTime': checkInTime,
-              'cardUid': cardUid,
-            };
-            _alreadyCheckedOut = s['checkout_status'] == true;
-          }
-        } catch (_) {}
-      }
-
-      if (parsedData != null) {
-        // Already out? Only the server knows: it refuses a second checkout.
-        final isAlreadyOut = _alreadyCheckedOut;
-
-        // The exit time is fixed when the card or slip is read, as on the NB55, so the fee
-        // shown, the amount charged and the time on the slip all belong together.
-        parsedData['checkOutTime'] = DateTime.now();
-        setState(() {
-          ticketData = parsedData;
-          parkingFee = calculateParkingFee(parsedData!)?.toDouble();
-          _shouldShowDetails = true;
-          _alreadyCheckedOut = isAlreadyOut;
-        });
-        HapticFeedback.heavyImpact();
-        return;
-      }
-
-      // If not found anywhere
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          content: Text('❌ No active parking session found for Card $cardUid'),
-          backgroundColor: Colors.red,
-        ),
-      );
-    } catch (e) {
-      print('Card checkout error: $e');
-    } finally {
-      if (mounted) setState(() => _isProcessingScan = false);
-    }
-  }
-
   Future<void> _processScanData(String scanData) async {
     if (_isProcessingScan) return;
 
@@ -238,7 +147,9 @@ class _CheckoutScreenState extends State<CheckoutScreen>
       // Already out? Only the server knows: it refuses a second checkout.
       final isAlreadyOut = false;
 
-      parsedData['checkOutTime'] = DateTime.now(); // as in _processCardScan
+      // The exit time is fixed when the slip is read, as on the NB55, so the fee shown, the
+      // amount charged and the time on the slip all belong together.
+      parsedData['checkOutTime'] = DateTime.now();
       setState(() {
         ticketData = parsedData;
         parkingFee = calculateParkingFee(parsedData)?.toDouble();
@@ -336,13 +247,15 @@ class _CheckoutScreenState extends State<CheckoutScreen>
             'Company PAN',
             keyboardType: TextInputType.number,
           ),
-          if (_buyerPanController.text.trim().isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 6),
+          if (_buyerPanController.text.trim().isEmpty || !CompanyBill.panOk(_buyerPanController.text))
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
               child: Text(
-                'Without the PAN this still prints as an abbreviated invoice, '
-                'and the company cannot claim the VAT.',
-                style: TextStyle(fontSize: 11, color: Colors.orangeAccent),
+                CompanyBill.panOk(_buyerPanController.text)
+                    ? 'Without the PAN this still prints as an abbreviated invoice, '
+                        'and the company cannot claim the VAT.'
+                    : CompanyBill.panMessage,
+                style: const TextStyle(fontSize: 11, color: Colors.orangeAccent),
               ),
             ),
           const SizedBox(height: 12),
@@ -383,6 +296,12 @@ class _CheckoutScreenState extends State<CheckoutScreen>
   Future<void> handleCheckoutAndPrint({required String paymentMethod}) async {
     if (ticketData == null || parkingFee == null) return;
     if (_alreadyCheckedOut) return;
+    if (_companyBill && !CompanyBill.panOk(_buyerPanController.text)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(CompanyBill.panMessage), backgroundColor: Colors.red),
+      );
+      return;
+    }
 
     setState(() => isLoading = true);
 
@@ -615,7 +534,7 @@ class _CheckoutScreenState extends State<CheckoutScreen>
                       ),
                       child: const Center(
                         child: Text(
-                          'Scan QR Ticket\n— OR —\nTap Smart Card',
+                          "Scan the driver's slip",
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: Colors.white,

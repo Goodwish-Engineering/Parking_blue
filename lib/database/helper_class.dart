@@ -72,7 +72,6 @@ class DatabaseHelper {
         'vehicle_type': record['vehicle_type'],
         'checkin_time': record['checkin_time'],
         'checkedin_by': record['checkedin_by'],
-        'card_uid': record['card_uid']?.toString().toUpperCase(),
         'is_synced': 0,
       });
     });
@@ -88,40 +87,6 @@ class DatabaseHelper {
     );
     if (results.isNotEmpty) return results.first;
     return null;
-  }
-
-  Future<Map<String, dynamic>?> getRecordByCardUid(String cardUid) async {
-    final db = await database;
-    final results = await db.query(
-      'parking_records',
-      where: 'card_uid = ? AND checkout_time IS NULL',
-      whereArgs: [cardUid.toUpperCase()],
-      orderBy: 'id DESC',
-      limit: 1,
-    );
-    if (results.isNotEmpty) return results.first;
-    return null;
-  }
-
-  Future<bool> isCardCurrentlyInside(String cardUid) async {
-    final record = await getRecordByCardUid(cardUid);
-    return record != null;
-  }
-
-  Future<void> closeOpenSessionForCard(String cardUid) async {
-    final db = await database;
-    await _lock.synchronized(() async {
-      await db.update(
-        'parking_records',
-        {
-          'checkout_time': DateTime.now().toIso8601String(),
-          'checkedout_by': 'RECYCLED_AUTO',
-          'is_synced': 1,
-        },
-        where: 'card_uid = ? AND checkout_time IS NULL',
-        whereArgs: [cardUid.toUpperCase()],
-      );
-    });
   }
 
   /// Drops this POS's own note of a vehicle once the server has checked it out. The exit
